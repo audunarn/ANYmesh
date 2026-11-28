@@ -220,3 +220,7 @@ def test_explicit_quad_first_request_is_attempted_before_the_analytic_native_rec
         assert (native.point_placement, native.metric_mode) == ('frontal_delaunay', 'isotropic_spatial')
         assert (native.max_insertions, native.max_topology_operations) == (37, 129)
         assert chosen[1][1]['recombine'] is False
+    # A bare quad_first strategy without quad_options is not executable by the hybrid
+    # generator; it keeps the native-first order (Codex r4).
+    bare = {'strategy': 'quad_first', 'order': 'linear', 'native_options': settings, 'recombine': True}
+    assert [method for method, _ in _prefer_analytic_trim_recipe(geometry, bare, _attempt_options(bare, None))][0] == 'native'
