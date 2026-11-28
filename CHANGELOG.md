@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Qualified-S3 preparation: the owner-authority pass before repair evaluates only the triangles' owner normals
+  (the only ones repair uses), not every shell. Quads are checked by the existing pass after repair. A fixed
+  check confirms that every non-triangle input shell reached that pass unchanged: same id and kind, face, face-use
+  grouping, corner coordinates in order (exact) and routed UV, with the geometry revision unchanged. If any shell
+  fails the check, or if anything after the reduced pass raises, the original full pass over the input mesh
+  is replayed first, and its refusal wins. Meshes, owner normals, sources and S3 records are bit-identical. Refusals
+  keep their type, message and element; **only their timing changes**: a model whose quad lacks owner authority is
+  now refused after the repair request instead of before it (owner decision, 2026-11-28). Not defended, as
+  before: changing the prepared geometry during the call. It is now refused (`S3OwnerAuthorityError`, "prepared
+  geometry changed during qualified-S3 preparation") instead of being evaluated against the changed state.
+  Measured on the tripod (86,311 shells, 2,553 triangles): the pass before repair goes from 27 s to about 1 s.
+
 - CI: the full-profile pytest legs run the whole suite (no `--maxfail=1`, `--continue-on-collection-errors`) and list failed test ids per leg
   (`tools/ci_failed_ids.py`, job summary and artifact), so a red leg can be compared with `main` by test id.
 - CI: the S0 frozen-source baseline step is reported but no longer stops the test legs. A failed S0

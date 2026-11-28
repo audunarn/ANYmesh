@@ -229,10 +229,18 @@ def _shell_owner_authority(
     mesh: Mesh,
     *,
     _certified_uv=None,
+    _element_ids=None,
+    _trace=None,
 ) -> tuple[
     dict[int, tuple[float, float, float]],
     dict[int, dict[str, Any]],
 ]:
+    """Owner normals and sources for every shell, or normals for ``_element_ids``.
+
+    The UV routing (certified, batched, scalar) is always prepared for every
+    shell, so a subset gets exactly the normals the full pass gives it.
+    ``_trace`` receives the routing inputs for the caller's identity check.
+    """
     face_by_element = _element_face_map(mesh)
     face_use_ids = _face_use_ids(geometry)
     from .material_source_transfer import _validated_curvilinear_reference_uv
@@ -245,6 +253,10 @@ def _shell_owner_authority(
     projected_uv = (_shell_owner_projection_uv(geometry, mesh, ordinary)
                     if ordinary else {})
     projected_uv.update(certified_uv)
+    if _trace is not None:
+        _trace.update(face_by_element=face_by_element, face_use_ids=face_use_ids,
+                      projected_uv=projected_uv)
+    selected = None if _element_ids is None else set(_element_ids)
     normals = {
         element_id: _physical_owner_normal(
             geometry,
@@ -255,7 +267,10 @@ def _shell_owner_authority(
             projected_uv=projected_uv.get(element_id),
         )
         for element_id in sorted(mesh.shells)
+        if selected is None or element_id in selected
     }
+    if selected is not None:
+        return normals, {}
     sources = {
         element_id: {
             "face_id": int(face_by_element[element_id]),
@@ -271,6 +286,64 @@ def _shell_owner_authority(
         for element_id in sorted(mesh.shells)
     }
     return normals, sources
+
+
+def _same_float_rows(first, second) -> bool:
+    """Exact equality of what ``np.asarray(..., dtype=float)`` makes of both."""
+    if first is second:
+        return True
+    if first is None or second is None:
+        return False
+    try:
+        left = np.asarray(first, dtype=float)
+        right = np.asarray(second, dtype=float)
+    except Exception:
+        return False
+    return left.shape == right.shape and left.tobytes() == right.tobytes()
+
+
+def _corner_rows(mesh: Mesh, element_id: int):
+    return [mesh.nodes[node_id] for node_id in mesh.corners_of(element_id)]
+
+
+def _deferred_owner_cells_unchanged(
+    mesh: Mesh,
+    made: Mesh,
+    triangle_ids: Sequence[int],
+    pass_one: Mapping[str, Any],
+    pass_two: Mapping[str, Any],
+) -> bool:
+    """Whether pass 2 evaluated every non-triangle input shell on identical inputs.
+
+    ``_physical_owner_normal`` depends on the geometry (revision checked by
+    the caller), the face association, the face-use grouping, the corner
+    coordinates in order and the routed UV.  Equal inputs give the same
+    outcome, so pass 2 then stands for the original pass-1 check.
+    """
+    triangles = set(triangle_ids)
+    first_faces = pass_one["face_by_element"]
+    second_faces = pass_two["face_by_element"]
+    if pass_one["face_use_ids"] != pass_two["face_use_ids"]:
+        return False
+    first_uv = pass_one["projected_uv"]
+    second_uv = pass_two["projected_uv"]
+    for element_id in sorted(mesh.shells):
+        if element_id in triangles:
+            continue
+        if (element_id not in made.quads or element_id in made.tris
+                or element_id not in mesh.quads or element_id in mesh.tris):
+            return False
+        if first_faces.get(element_id) != second_faces.get(element_id):
+            return False
+        try:
+            corners = (_corner_rows(mesh, element_id), _corner_rows(made, element_id))
+        except Exception:
+            return False
+        if not _same_float_rows(*corners):
+            return False
+        if not _same_float_rows(first_uv.get(element_id), second_uv.get(element_id)):
+            return False
+    return True
 
 
 # A node whose owner-side element normals sum to less than this fraction of
@@ -441,7 +514,60 @@ def prepare_qualified_s3_mesh(
     _element_face_map(mesh)
     certified_uv = _validated_curvilinear_reference_uv(geometry, mesh)
     before_cells = _publication_pin(mesh) if certified_uv else None
-    shell_owners, _ = _shell_owner_authority(geometry, mesh, _certified_uv=certified_uv)
+    revision = geometry.revision
+    pass_one: dict[str, Any] = {}
+    pass_two: dict[str, Any] = {}
+    failure = None
+    unchanged = False
+    try:
+        made, record = _qualify_after_triangle_owners(
+            mesh, geometry, triangle_ids, certified_uv, before_cells,
+            pass_one, pass_two,
+            repair_policy=repair_policy,
+            quality_policy=quality_policy,
+            target_policy=target_policy,
+        )
+        unchanged = (geometry.revision == revision
+                     and _deferred_owner_cells_unchanged(mesh, made, triangle_ids, pass_one, pass_two))
+    except Exception as error:  # replayed below, outside this handler
+        failure = error
+    if failure is None and unchanged:
+        return made, record
+    if geometry.revision != revision:
+        if failure is not None:
+            raise failure
+        raise S3OwnerAuthorityError(
+            "prepared geometry changed during qualified-S3 preparation"
+        )
+    # The original full pass 1 over every shell of the input mesh decides,
+    # exactly as before repair: its refusal wins.
+    _shell_owner_authority(geometry, mesh, _certified_uv=certified_uv)
+    if failure is not None:
+        raise failure
+    return made, record
+
+
+def _qualify_after_triangle_owners(
+    mesh: Mesh,
+    geometry: GeometryModel,
+    triangle_ids: tuple[int, ...],
+    certified_uv,
+    before_cells,
+    pass_one: dict[str, Any],
+    pass_two: dict[str, Any],
+    *,
+    repair_policy: S3RepairPolicy,
+    quality_policy: S3QualityPolicy,
+    target_policy: S3QualityPolicy | None,
+) -> tuple[Mesh, dict[str, Any]]:
+    from .material_source_transfer import _publication_pin
+    # Repair uses only the triangles' owner normals.  Quad authority is
+    # checked by pass 2 below and, for any quad that does not reach it with
+    # identical inputs, by the caller replaying the full original pass.
+    shell_owners, _ = _shell_owner_authority(
+        geometry, mesh, _certified_uv=certified_uv,
+        _element_ids=triangle_ids, _trace=pass_one,
+    )
     repair_input = mesh
     if certified_uv:
         # The live boundary registry owns immutable geometry views and proof
@@ -465,7 +591,9 @@ def prepare_qualified_s3_mesh(
     made = repair.mesh
     if certified_uv and (_publication_pin(mesh) != before_cells or _publication_pin(made) != before_cells):
         raise S3OwnerAuthorityError('curvilinear S3 repair requires fresh owner cell qualification')
-    shell_owners, owner_sources = _shell_owner_authority(geometry, made, _certified_uv=certified_uv)
+    shell_owners, owner_sources = _shell_owner_authority(
+        geometry, made, _certified_uv=certified_uv, _trace=pass_two,
+    )
     final_admission = assert_s3_admissible(
         made,
         element_ids=repair.element_ids,
