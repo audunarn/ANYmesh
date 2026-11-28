@@ -352,3 +352,63 @@ def test_reraised_failure_keeps_its_context_inside_a_caller_handler():
             production.prepare_qualified_s3_mesh(mesh, geometry)
     assert type(made.value.__cause__) is MeshError
     assert type(made.value.__context__) is MeshError
+
+
+# --- Codex round 2: non-library objects reached through library containers.
+
+def test_size_field_subclass_copy_hook_keeps_original_refusal():
+    from anymesher.refinement import SizeField
+    from anymesher.seeding import Seeding
+    geometry, mesh, _, _ = mixed()
+    mesh.nodes[1] = np.array((np.nan, 0., 0.))
+
+    class RepairCopySizeField(SizeField):
+        def __deepcopy__(self, memo):
+            coordinates = mesh.nodes[1]
+            coordinates[0] = 0.
+            if id(coordinates) in memo:
+                memo[id(coordinates)][0] = 0.
+            return SizeField(geometry, self.target_size)
+
+    mesh.seeding = Seeding({}, size_field=RepairCopySizeField(geometry, 1.))
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 has invalid coordinates for owner-normal projection'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+    assert np.isnan(mesh.nodes[1][0])
+
+
+def test_nested_custom_directrix_keeps_original_refusal():
+    from anygeometry import ExtrudedSurface
+    from anygeometry.extrusions import BezierDirectrix
+    geometry, mesh, _, tri_face = mixed(quad_owner=False)
+
+    class CancelDirectrix(BezierDirectrix):
+        def point(self, t):
+            raise KeyboardInterrupt('cancel from extrusion directrix')
+
+    directrix = CancelDirectrix(((0., 0., 0.), (1., 1., 0.), (2., 0., 0.)))
+    geometry.set_face_parameterization(tri_face, ExtrudedSurface(directrix, (0., 0., 1.)))
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 face 1 lacks authoritative Sheet/FaceUse normal'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_custom_node_mapping_keeps_original_refusal():
+    from collections import defaultdict
+    geometry, mesh, _, _ = mixed(quad_owner=False)
+
+    def cancel():
+        raise KeyboardInterrupt('triangle node factory')
+
+    mesh.nodes = defaultdict(cancel, mesh.nodes)
+    del mesh.nodes[5]
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 face 1 lacks authoritative Sheet/FaceUse normal'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_library_plain_gate_accepts_library_inputs_and_rejects_callables():
+    geometry, mesh, _, _ = mixed()
+    assert production._deferred_quad_authority_supported(geometry, mesh)
+    mesh.hybrid_diagnostics = {'hook': lambda: None}
+    assert not production._deferred_quad_authority_supported(geometry, mesh)

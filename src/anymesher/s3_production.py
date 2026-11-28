@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from dataclasses import fields
+from enum import Enum
+from uuid import UUID
 from numbers import Integral
 from typing import Any
 
@@ -306,49 +309,84 @@ def _corner_rows(mesh: Mesh, element_id: int):
     return [mesh.nodes[node_id] for node_id in mesh.corners_of(element_id)]
 
 
-_EXACT_NUMBERS = (float, int, np.float64, np.float32, np.int64, np.int32)
+_PLAIN_SCALARS = frozenset({type(None), bool, int, float, complex, str, bytes, UUID})
+_PLAIN_CONTAINERS = frozenset({dict, list, tuple, set, frozenset})
+_LIBRARY_ROOTS = frozenset({"anygeometry", "anymesher"})
 
 
-def _library_object(value) -> bool:
-    return value is None or type(value).__module__.partition(".")[0] == "anygeometry"
+def _library_plain(roots, *, skip=()) -> bool:
+    """Whether everything reachable from ``roots`` is library data or plain data.
 
-
-def _plain_coordinates(value) -> bool:
-    if type(value) is np.ndarray:
-        return value.dtype.kind in "fiu"
-    return type(value) in (tuple, list) and all(type(item) in _EXACT_NUMBERS for item in value)
+    The identity contract (library types and plain containers) stated as one
+    fixed rule: exact builtin scalars, exact containers, exact NumPy arrays of
+    numeric dtype and NumPy scalars, and objects whose exact type is defined in
+    ANYgeometry or ANYmesh, followed through their attributes.  Nothing is
+    called on a value whose type is not exact, so no caller hook runs here.
+    Anything else (subclasses, callables, classes, custom mappings) fails.
+    """
+    stack = list(roots)
+    seen = {id(value) for value in skip}
+    while stack:
+        value = stack.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        kind = type(value)
+        if kind in _PLAIN_SCALARS:
+            continue
+        if kind in _PLAIN_CONTAINERS:
+            stack.extend(value.items() if kind is dict else value)
+            continue
+        if kind is np.ndarray:
+            if value.dtype.kind not in "biufc":
+                return False
+            continue
+        if isinstance(value, np.generic) and kind.__module__ == "numpy":
+            continue
+        if kind.__module__.partition(".")[0] not in _LIBRARY_ROOTS:
+            return False
+        if isinstance(value, Enum):
+            continue
+        try:
+            state = object.__getattribute__(value, "__dict__")
+        except AttributeError:
+            state = {}
+        if type(state) is not dict:
+            return False
+        stack.extend(state.values())
+        for klass in kind.__mro__:
+            slots = klass.__dict__.get("__slots__", ())
+            for name in ((slots,) if isinstance(slots, str) else slots):
+                if name not in ("__dict__", "__weakref__"):
+                    try:
+                        stack.append(object.__getattribute__(value, name))
+                    except AttributeError:
+                        continue
+    return True
 
 
 def _deferred_quad_authority_supported(geometry, mesh) -> bool:
     """Whether owner evaluation order is unobservable, so quads may be checked last.
 
-    Only an exact ``Mesh`` with plain coordinates and an exact ``GeometryModel``
-    outside a transaction, whose faces, maps and boundary curves are ANYgeometry
-    library objects, qualifies.  Subclasses and custom maps can keep state
-    between evaluations; they keep the original order.  A fixed gate: it does
-    not depend on the values being evaluated.
+    Only an exact ``Mesh`` and an exact ``GeometryModel`` outside a
+    transaction qualify, and everything reachable from the mesh and from the
+    faces and boundary edges it uses must be library or plain data
+    (``_library_plain``).  A fixed gate: it does not depend on the values
+    evaluated.  Everything else keeps the original order.
     """
     if type(mesh) is not Mesh or type(geometry) is not GeometryModel:
         return False
     if getattr(geometry, "_transaction_journal", None) is not None:
         return False
+    if not _library_plain([getattr(mesh, field.name) for field in fields(Mesh)], skip=(geometry,)):
+        return False
     try:
-        for face_id in set(_element_face_map(mesh).values()):
-            face = geometry.faces[face_id]
-            if not (_library_object(face) and _library_object(face.surface)
-                    and _library_object(face.parameterization)):
-                return False
-            for loop in (face.loop, *face.holes):
-                for use in loop:
-                    if not _library_object(geometry.edges[use.edge].curve):
-                        return False
-        for element_id in mesh.shells:
-            for node_id in mesh.corners_of(element_id):
-                if not _plain_coordinates(mesh.nodes[node_id]):
-                    return False
+        faces = [geometry.faces[face_id] for face_id in sorted(set(_element_face_map(mesh).values()))]
+        edges = [geometry.edges[use.edge] for face in faces
+                 for loop in (face.loop, *face.holes) for use in loop]
     except Exception:
         return False
-    return True
+    return _library_plain(faces + edges, skip=(geometry,))
 
 
 def _deferred_owner_cells_unchanged(
