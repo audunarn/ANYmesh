@@ -70,6 +70,31 @@ class _GeometryLimited(MeshError):
     """A deterministic candidate rejection, distinct from an operational failure."""
 
 
+class _NearDuplicateInsertion(_GeometryLimited):
+    """A frontal proposal would join a cavity vertex closer than the near-duplicate distance."""
+
+
+def _near_duplicate_validator(tensor: np.ndarray):
+    """Refuse an insertion whose new node is a near-duplicate of a node it would connect to.
+
+    Runs on the proposed cavity before commit (MutableT3Topology rolls back on
+    error), so every vertex the new node joins is checked, not only the corners
+    of the triangle that proposed it. Distances use the refining triangle's
+    metric, in which the local target length is 1.
+    """
+    limit = _NEAR_DUPLICATE_METRIC_DISTANCE ** 2
+
+    def validate(points: np.ndarray, triangles: np.ndarray) -> None:
+        node = len(points) - 1
+        rows = triangles[np.any(triangles == node, axis=1)]
+        neighbours = np.unique(rows[rows != node])
+        deltas = points[neighbours] - points[node]
+        if len(deltas) and float(np.min(np.einsum("ij,jk,ik->i", deltas, tensor, deltas))) < limit:
+            raise _NearDuplicateInsertion("frontal proposal is a near-duplicate of a cavity vertex")
+
+    return validate
+
+
 def _pullback_spatial_metrics(
     physical_tensors, points, jacobian, *, cancellation_check=None,
     cancellation_interval=256,
@@ -1730,16 +1755,10 @@ def frontal_delaunay_refine(
                     proposals = []
             if circumcentre is not None:
                 proposals = ([circumcentre,*proposals] if growth_only else [*proposals,circumcentre])
-            near_duplicate_tensor = np.mean(local_tensors, axis=0)
+            near_duplicate_check = _near_duplicate_validator(np.mean(local_tensors, axis=0))
             for candidate in proposals:
                 key = tuple(np.rint(candidate / max(target_size * 1.0e-8, 1.0e-14)).astype(np.int64))
                 if key in rejected:
-                    continue
-                if min(float(delta @ near_duplicate_tensor @ delta)
-                       for delta in coordinates - candidate) < _NEAR_DUPLICATE_METRIC_DISTANCE ** 2:
-                    rejected.add(key)
-                    geometry_limited += 1
-                    near_duplicate_rejections += 1
                     continue
                 all_points = points
                 if not _inside_ring(candidate, all_points, triangulation.outer_loop) or any(
@@ -1788,6 +1807,7 @@ def frontal_delaunay_refine(
                     topology.insert_point(
                         candidate,
                         cancellation_check=cancellation_check,
+                        _validate_candidate=near_duplicate_check,
                         **({'preserve_splittable': True} if owner_metric_encroachment else {}),
                     )
                 except _GeometryLimited as error:
@@ -1795,6 +1815,7 @@ def frontal_delaunay_refine(
                         raise
                     rejected.add(key)
                     geometry_limited += 1
+                    near_duplicate_rejections += isinstance(error, _NearDuplicateInsertion)
                     continue
                 insertions += 1
                 growth_insertions += int(growth_only)

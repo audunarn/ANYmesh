@@ -62,17 +62,37 @@ def test_stretched_strip_frontal_refinement_never_inserts_near_duplicates():
     assert report.get("near_duplicate_rejections", 0) > 0
 
 
-def _square_frontal_options():
+def test_legacy_metric_frontal_refinement_never_joins_a_near_duplicate_cavity_vertex():
+    """Codex r1: the guard must cover every vertex the new node joins, not only the proposing triangle."""
+    square = np.asarray(((0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)))
+    refined, report = frontal_delaunay_refine(
+        triangulate_polygon(square, backend="python"),
+        NativeMeshingOptions(point_placement="frontal_delaunay", metric_mode="legacy",
+                             max_insertions=200, max_topology_operations=100_000),
+        target_size=0.8,
+    )
+    points = np.asarray(refined.points, dtype=np.float64)
+    corners = points[np.asarray(refined.triangles)]
+    first, second = corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    area = 0.5 * np.abs(first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0])
+    assert int(np.count_nonzero(area <= 9.0e-14)) == 0  # validator tolerance, extent 3; b16ac98: 6
+    edges = {tuple(sorted((int(a), int(b)))) for tri in refined.triangles
+             for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0]))}
+    assert min(float(np.linalg.norm(points[a] - points[b])) for a, b in edges) >= 1.0e-3 * 0.8 * 0.5
+    assert report.get("near_duplicate_rejections", 0) > 0
+
+
+def _square_frontal_options(**changes):
     from anymesher import MetricFieldSpec
     from anymesher.surface_mesh import SurfaceMeshOptions
-    return SurfaceMeshOptions(target_size=0.45, backend="python", recombine=False,
+    return SurfaceMeshOptions(target_size=0.45, backend="python", **{"recombine": False, **changes},
         native_options=NativeMeshingOptions(point_placement="frontal_delaunay", metric_mode="isotropic_spatial",
                                             metric_field=MetricFieldSpec.uniform(0.20), max_insertions=24,
                                             max_topology_operations=2_000))
 
 
-def _invalid_publication(monkeypatch, route):
-    """Make validation fail and, when route is given, label the published frontal report with it.
+def _invalid_publication(monkeypatch, route, published=3):
+    """Make every validity gate fail and, when route is given, label the frontal report with it.
 
     Test-side isolation of the publication mapping only; the frontal path itself runs unchanged."""
     import anymesher.surface_mesh as surface_mesh
@@ -83,6 +103,7 @@ def _invalid_publication(monkeypatch, route):
         path, report = real_path(*args, **kwargs)
         if route is not None:
             report["selected_route"] = route
+            report["published_insertions"] = published
         return path, report
 
     def invalid(core, *args, **kwargs):
@@ -92,26 +113,40 @@ def _invalid_publication(monkeypatch, route):
     monkeypatch.setattr(surface_mesh, "assert_valid_mesh", invalid)
 
 
-def test_invalid_budget_limited_frontal_result_is_a_typed_recoverable_refusal(monkeypatch):
+_SQUARE = np.asarray(((0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)))
+
+
+@pytest.mark.parametrize("changes", [{}, {"recombine": True}, {"order": "quadratic"}],
+                         ids=["linear", "recombination-gate", "quadratic-gate"])
+def test_invalid_budget_limited_frontal_result_is_a_typed_recoverable_refusal(monkeypatch, changes):
+    """Every validity gate after frontal refinement is classified (Codex r1), not only the last one."""
     from anymesher.errors import NativeSurfaceUnsupported
     from anymesher.quality_v2 import MeshValidityError
     from anymesher.recovery import _RECOVERABLE
     from anymesher.surface_mesh import FrontalRefinementExhausted, mesh_planar_surface
     _invalid_publication(monkeypatch, "frontal_delaunay_budget_limited")
-    square = np.asarray(((0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)))
     with pytest.raises(FrontalRefinementExhausted, match="exhausted its budget.*zero or non-finite area") as caught:
-        mesh_planar_surface(square, options=_square_frontal_options())
+        mesh_planar_surface(_SQUARE, options=_square_frontal_options(**changes))
     assert isinstance(caught.value, NativeSurfaceUnsupported) and isinstance(caught.value, MeshValidityError)
     assert isinstance(caught.value, _RECOVERABLE)
     assert isinstance(caught.value.__cause__, MeshValidityError)
 
 
-@pytest.mark.parametrize("route", [None, "frontal_delaunay", "frontal_delaunay_geometry_limited"])
-def test_other_invalid_frontal_results_keep_the_plain_validity_error(monkeypatch, route):
+@pytest.mark.parametrize("route, published", [(None, 3), ("frontal_delaunay", 3),
+                                              ("frontal_delaunay_geometry_limited", 3),
+                                              ("frontal_delaunay_budget_limited", 0)])
+def test_other_invalid_frontal_results_keep_the_plain_validity_error(monkeypatch, route, published):
+    """Includes a budget-limited report whose published mesh is the retained seed (Codex r1)."""
     from anymesher.quality_v2 import MeshValidityError
     from anymesher.surface_mesh import FrontalRefinementExhausted, mesh_planar_surface
-    _invalid_publication(monkeypatch, route)
-    square = np.asarray(((0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)))
+    _invalid_publication(monkeypatch, route, published)
     with pytest.raises(MeshValidityError) as caught:
-        mesh_planar_surface(square, options=_square_frontal_options())
+        mesh_planar_surface(_SQUARE, options=_square_frontal_options())
     assert not isinstance(caught.value, FrontalRefinementExhausted)
+
+
+def test_frontal_sink_is_internal():
+    from anymesher.errors import MeshError
+    from anymesher.surface_mesh import mesh_planar_surface
+    with pytest.raises(MeshError, match="internal"):
+        mesh_planar_surface(_SQUARE, options=_square_frontal_options(), _frontal_sink={})

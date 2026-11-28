@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import wraps
 from math import acos, ceil, degrees, sqrt
 from numbers import Integral
 from types import BuiltinFunctionType
@@ -3382,7 +3383,7 @@ def _cartesian_regularity_better(candidate, baseline):
 
 
 @_stage_scope
-def mesh_planar_surface(
+def _mesh_planar_surface(
     outer: Any,
     holes: Sequence[Any] = (),
     constraints: Sequence[Any] = (),
@@ -3419,6 +3420,7 @@ def mesh_planar_surface(
     _cartesian_rectangle_candidate: bool = False,
     _protect_generated_seed_disks: bool = False,
     _mandatory_only_frontal_seed: bool = False,
+    _frontal_sink: dict[str, Any] | None = None,
 ) -> MeshCore:
     """Build a valid hybrid mesh of a 2D polygon or a planar 3D surface.
 
@@ -3595,6 +3597,8 @@ def mesh_planar_surface(
             coordinate_batch_size=_coordinate_batch_size,
             **({'protect_free_rows': True} if _protect_generated_seed_disks else {}),
         )
+        if _frontal_sink is not None:
+            _frontal_sink["report"] = native_v2_report
         candidate_paths = [frontal_path]
     guide_diagnostics: dict[str, Any] = {
         "guide_count": 0,
@@ -4026,19 +4030,7 @@ def mesh_planar_surface(
         if cancellation_check is not None:
             _check_cancellation(cancellation_check, "native surface quadratic promotion complete")
     validation_started = perf_counter()
-    try:
-        assert_valid_mesh(core)
-    except MeshValidityError as error:
-        if (native_v2_report is not None
-                and native_v2_report.get("selected_route") == "frontal_delaunay_budget_limited"):
-            raise FrontalRefinementExhausted(
-                "frontal refinement exhausted its budget "
-                f"({native_v2_report.get('insertions')} of {native_v2_report.get('insertion_budget')} "
-                f"insertions, {native_v2_report.get('topology_operations')} of "
-                f"{native_v2_report.get('topology_budget')} topology operations) "
-                f"and left an invalid mesh: {error}"
-            ) from error
-        raise
+    assert_valid_mesh(core)
     output_origin = None
     output_origin_entry = None
     if _protected_node_ids is not None:
@@ -4115,6 +4107,30 @@ def mesh_planar_surface(
             raise MeshError("material output origin changed before return")
         output_origin.validate(core)
     return core
+
+
+@wraps(_mesh_planar_surface, assigned=("__module__", "__doc__", "__annotations__"))
+def mesh_planar_surface(*args: Any, **kwargs: Any) -> MeshCore:
+    if "_frontal_sink" in kwargs:
+        raise MeshError("_frontal_sink is internal to mesh_planar_surface")
+    frontal: dict[str, Any] = {}
+    try:
+        return _mesh_planar_surface(*args, _frontal_sink=frontal, **kwargs)
+    except MeshValidityError as error:
+        report = frontal.get("report")
+        # Only an invalid mesh that frontal refinement produced after spending its
+        # budget is a recoverable refusal. A retained seed (no published frontal
+        # insertions) or any other route keeps the plain validity error.
+        if (isinstance(report, Mapping) and not isinstance(error, FrontalRefinementExhausted)
+                and report.get("selected_route") == "frontal_delaunay_budget_limited"
+                and int(report.get("published_insertions", 0) or 0) > 0):
+            raise FrontalRefinementExhausted(
+                "frontal refinement exhausted its budget "
+                f"({report.get('insertions')} of {report.get('insertion_budget')} insertions, "
+                f"{report.get('topology_operations')} of {report.get('topology_budget')} topology operations, "
+                f"{report.get('published_insertions')} published) and left an invalid mesh: {error}"
+            ) from error
+        raise
 
 
 surface_mesh = mesh_planar_surface
