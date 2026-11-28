@@ -91,26 +91,38 @@ def _square_frontal_options(**changes):
                                             max_topology_operations=2_000))
 
 
-def _invalid_publication(monkeypatch, route, published=3):
-    """Make every validity gate fail and, when route is given, label the frontal report with it.
+def _invalid_publication(monkeypatch, route, published=3, spent=True, seed_valid=True, gates_fail=True):
+    """Label the frontal report (route, published insertions, budget spent) and make every validity gate fail.
 
     Test-side isolation of the publication mapping only; the frontal path itself runs unchanged."""
     import anymesher.surface_mesh as surface_mesh
     from anymesher.quality_v2 import MeshValidityError
     real_path = surface_mesh._run_frontal_quality_path
+    real_quality_path = surface_mesh._run_quality_path
 
     def labelled(*args, **kwargs):
         path, report = real_path(*args, **kwargs)
         if route is not None:
             report["selected_route"] = route
             report["published_insertions"] = published
+            report["insertions"] = report["insertion_budget"] if spent else 1
+            report["topology_operations"] = 0
+            report.pop("reserved_node_reuses", None)
         return path, report
+
+    def seed(*args, **kwargs):
+        path = real_quality_path(*args, **kwargs)
+        if not seed_valid:
+            path["best"].report["invalid_element_count"] = 1
+        return path
 
     def invalid(core, *args, **kwargs):
         raise MeshValidityError("triangle 1 has zero or non-finite area")
 
     monkeypatch.setattr(surface_mesh, "_run_frontal_quality_path", labelled)
-    monkeypatch.setattr(surface_mesh, "assert_valid_mesh", invalid)
+    monkeypatch.setattr(surface_mesh, "_run_quality_path", seed)
+    if gates_fail:
+        monkeypatch.setattr(surface_mesh, "assert_valid_mesh", invalid)
 
 
 _SQUARE = np.asarray(((0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)))
@@ -132,14 +144,16 @@ def test_invalid_budget_limited_frontal_result_is_a_typed_recoverable_refusal(mo
     assert isinstance(caught.value.__cause__, MeshValidityError)
 
 
-@pytest.mark.parametrize("route, published", [(None, 3), ("frontal_delaunay", 3),
-                                              ("frontal_delaunay_geometry_limited", 3),
-                                              ("frontal_delaunay_budget_limited", 0)])
-def test_other_invalid_frontal_results_keep_the_plain_validity_error(monkeypatch, route, published):
-    """Includes a budget-limited report whose published mesh is the retained seed (Codex r1)."""
+@pytest.mark.parametrize("route, changes", [
+    (None, {}), ("frontal_delaunay", {}), ("frontal_delaunay_geometry_limited", {}),
+    ("frontal_delaunay_budget_limited", {"published": 0}),        # retained seed (Codex r1)
+    ("frontal_delaunay_budget_limited", {"spent": False}),        # budget not spent (Codex r2)
+    ("frontal_delaunay_budget_limited", {"seed_valid": False}),   # defect already in the seed (Codex r2)
+], ids=["no-label", "frontal", "geometry-limited", "seed-retained", "budget-not-spent", "invalid-seed"])
+def test_other_invalid_frontal_results_keep_the_plain_validity_error(monkeypatch, route, changes):
     from anymesher.quality_v2 import MeshValidityError
     from anymesher.surface_mesh import FrontalRefinementExhausted, mesh_planar_surface
-    _invalid_publication(monkeypatch, route, published)
+    _invalid_publication(monkeypatch, route, **changes)
     with pytest.raises(MeshValidityError) as caught:
         mesh_planar_surface(_SQUARE, options=_square_frontal_options())
     assert not isinstance(caught.value, FrontalRefinementExhausted)
@@ -150,3 +164,27 @@ def test_frontal_sink_is_internal():
     from anymesher.surface_mesh import mesh_planar_surface
     with pytest.raises(MeshError, match="internal"):
         mesh_planar_surface(_SQUARE, options=_square_frontal_options(), _frontal_sink={})
+
+
+def test_callback_validity_error_after_frontal_refinement_keeps_its_identity(monkeypatch):
+    """Codex r2: a MeshValidityError raised by the cancellation callback is never reclassified."""
+    from anymesher.quality_v2 import MeshValidityError
+    from anymesher.surface_mesh import mesh_planar_surface
+    _invalid_publication(monkeypatch, "frontal_delaunay_budget_limited", gates_fail=False)
+    sentinel = MeshValidityError("callback sentinel")
+
+    def callback(phase):
+        if phase == "native surface quality candidate selection complete":
+            raise sentinel
+
+    with pytest.raises(MeshValidityError) as caught:
+        mesh_planar_surface(_SQUARE, options=_square_frontal_options(), cancellation_check=callback)
+    assert caught.value is sentinel
+
+
+def test_public_signature_hides_the_internal_sink():
+    import inspect
+    from anymesher import surface_mesh as module
+    for function in (module.mesh_planar_surface, module.surface_mesh, module.generate_surface_mesh):
+        parameters = inspect.signature(function).parameters
+        assert "_frontal_sink" not in parameters and "outer" in parameters and "options" in parameters

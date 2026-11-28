@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import wraps
+from inspect import signature as _inspect_signature
 from math import acos, ceil, degrees, sqrt
 from numbers import Integral
 from types import BuiltinFunctionType
@@ -42,6 +43,22 @@ class FrontalRefinementExhausted(NativeSurfaceUnsupported, MeshValidityError):
     automatic recovery treats as recoverable (it is a NativeSurfaceUnsupported)
     while callers that catch MeshValidityError keep seeing one.
     """
+
+
+_VALIDITY_GATE = "_anymesher_surface_validity_gate"
+
+
+def _assert_valid_gate(mesh) -> None:
+    """assert_valid_mesh at a surface publication gate; marks the failure as a gate failure.
+
+    Only marked failures can be classified as FrontalRefinementExhausted, so a
+    MeshValidityError raised by a cancellation callback keeps its identity.
+    """
+    try:
+        assert_valid_mesh(mesh)  # the gate itself
+    except MeshValidityError as error:
+        setattr(error, _VALIDITY_GATE, True)
+        raise
 
 
 @dataclass(frozen=True)
@@ -2962,7 +2979,7 @@ def _qualified_recombination(core, protected_edges, settings, cancellation_check
         **({'_physical_growth_limit': settings.max_element_growth,
             '_use_native': False} if physical_growth else {}),
     )
-    assert_valid_mesh(report.mesh)
+    _assert_valid_gate(report.mesh)
     quality = _quality_threshold_report(evaluate_quality(report.mesh), settings)
     return report, quality
 
@@ -3069,7 +3086,7 @@ def _prepare_recombined_path(
                 quad_ids=old.quad_ids, node_active=old.node_active,
                 triangle_active=old.triangle_active, quad_active=old.quad_active)
             report = replace(repaired_report, mesh=physical_core)
-            assert_valid_mesh(report.mesh)
+            _assert_valid_gate(report.mesh)
             quality = _quality_threshold_report(evaluate_quality(report.mesh), settings)
         else:
             report = repaired_report
@@ -3221,7 +3238,7 @@ def insert_midside_nodes(
     """Promote every T3/Q4 record to T6/Q8 using one node per shared edge."""
 
     if mesh.is_quadratic:
-        assert_valid_mesh(mesh)
+        _assert_valid_gate(mesh)
         return mesh
     all_elements: list[tuple[str, int, np.ndarray, bool, int]] = []
     for row, connectivity in enumerate(mesh.triangle_connectivity):
@@ -3294,7 +3311,7 @@ def insert_midside_nodes(
         triangle_active=mesh.triangle_active,
         quad_active=mesh.quad_active,
     )
-    assert_valid_mesh(result)
+    _assert_valid_gate(result)
     return result
 
 
@@ -3580,6 +3597,8 @@ def _mesh_planar_surface(
         )
     candidate_paths = [baseline_path]
     native_v2_report: dict[str, Any] | None = None
+    if _frontal_sink is not None:
+        _frontal_sink["seed_valid"] = int(baseline_path["best"].report["invalid_element_count"]) == 0
     if settings.native_options.point_placement == "frontal_delaunay":
         frontal_path, native_v2_report = _run_frontal_quality_path(
             baseline_path,
@@ -4030,7 +4049,7 @@ def _mesh_planar_surface(
         if cancellation_check is not None:
             _check_cancellation(cancellation_check, "native surface quadratic promotion complete")
     validation_started = perf_counter()
-    assert_valid_mesh(core)
+    _assert_valid_gate(core)
     output_origin = None
     output_origin_entry = None
     if _protected_node_ids is not None:
@@ -4109,6 +4128,29 @@ def _mesh_planar_surface(
     return core
 
 
+def _frontal_refinement_exhausted(error: MeshValidityError, frontal: Mapping[str, Any]) -> bool:
+    """Whether a validity failure is the frontal refinement's own exhausted output.
+
+    All of: the failure came from a surface validity gate (not a callback); the
+    seed the refinement started from was valid; the published mesh carries
+    frontal insertions; and an insertion or topology budget was actually spent.
+    Anything else keeps the plain MeshValidityError.
+    """
+    report = frontal.get("report")
+    if (not getattr(error, _VALIDITY_GATE, False) or isinstance(error, FrontalRefinementExhausted)
+            or frontal.get("seed_valid") is not True or not isinstance(report, Mapping)
+            or report.get("selected_route") != "frontal_delaunay_budget_limited"):
+        return False
+    try:
+        published = int(report.get("published_insertions", 0) or 0)
+        staged = int(report["insertions"]) + int(report.get("reserved_node_reuses", 0) or 0)
+        spent = (staged >= int(report["insertion_budget"])
+                 or int(report["topology_operations"]) >= int(report["topology_budget"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return published > 0 and spent
+
+
 @wraps(_mesh_planar_surface, assigned=("__module__", "__doc__", "__annotations__"))
 def mesh_planar_surface(*args: Any, **kwargs: Any) -> MeshCore:
     if "_frontal_sink" in kwargs:
@@ -4117,13 +4159,8 @@ def mesh_planar_surface(*args: Any, **kwargs: Any) -> MeshCore:
     try:
         return _mesh_planar_surface(*args, _frontal_sink=frontal, **kwargs)
     except MeshValidityError as error:
-        report = frontal.get("report")
-        # Only an invalid mesh that frontal refinement produced after spending its
-        # budget is a recoverable refusal. A retained seed (no published frontal
-        # insertions) or any other route keeps the plain validity error.
-        if (isinstance(report, Mapping) and not isinstance(error, FrontalRefinementExhausted)
-                and report.get("selected_route") == "frontal_delaunay_budget_limited"
-                and int(report.get("published_insertions", 0) or 0) > 0):
+        if _frontal_refinement_exhausted(error, frontal):
+            report = frontal["report"]
             raise FrontalRefinementExhausted(
                 "frontal refinement exhausted its budget "
                 f"({report.get('insertions')} of {report.get('insertion_budget')} insertions, "
@@ -4131,6 +4168,11 @@ def mesh_planar_surface(*args: Any, **kwargs: Any) -> MeshCore:
                 f"{report.get('published_insertions')} published) and left an invalid mesh: {error}"
             ) from error
         raise
+
+
+mesh_planar_surface.__signature__ = _inspect_signature(_mesh_planar_surface).replace(
+    parameters=[parameter for name, parameter in _inspect_signature(_mesh_planar_surface).parameters.items()
+                if name != "_frontal_sink"])
 
 
 surface_mesh = mesh_planar_surface
