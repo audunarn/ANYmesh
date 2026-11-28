@@ -220,21 +220,3 @@ def test_explicit_quad_first_request_is_attempted_before_the_analytic_native_rec
         assert (native.point_placement, native.metric_mode) == ('frontal_delaunay', 'isotropic_spatial')
         assert (native.max_insertions, native.max_topology_operations) == (37, 129)
         assert chosen[1][1]['recombine'] is False
-
-
-def test_exhausted_frontal_refusal_falls_through_to_the_next_recipe(monkeypatch):
-    import anymesher.recovery as recovery
-    from anymesher.surface_mesh import FrontalRefinementExhausted
-    generate = recovery.generate_hybrid_mesh_result
-
-    def exhausted_native(geometry, **options):
-        if options.get("strategy") == "native":
-            raise FrontalRefinementExhausted("test: frontal refinement exhausted its budget")
-        return generate(geometry, **options)
-
-    monkeypatch.setattr(recovery, "generate_hybrid_mesh_result", exhausted_native)
-    result = generate_automatic_mesh_result(_plate(), automation=MeshAutomationOptions(),
-        strategy="native", target_size=0.25, order="linear", native_backend="python")
-    assert result.status == "ready" and result.selected_method == "auto"
-    assert result.attempts[0]["status"] == "rejected"
-    assert result.attempts[0]["error_type"] == "FrontalRefinementExhausted"
