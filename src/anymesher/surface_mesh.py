@@ -15,11 +15,11 @@ from . import native_cpp as _native_cpp
 from .core import MeshCore, corner_edges
 from ._stage_cancellation import (check_stage as _check_cancellation,
     preserve_stage_cancellation as _preserve_stage_cancellation, stage_scope as _stage_scope)
-from .errors import MeshError
+from .errors import MeshError, NativeSurfaceUnsupported
 from .native import NativeBoundary
 from .native_v2 import NativeMeshingOptions, frontal_delaunay_refine
 from .optimization import constrained_smoothing, local_edge_flip
-from .quality_v2 import MeshQualityV2, assert_valid_mesh, evaluate_quality
+from .quality_v2 import MeshQualityV2, MeshValidityError, assert_valid_mesh, evaluate_quality
 from .recombine import recombine_triangles_with_report
 from .triangulation import PlanarTriangulation, triangulate_polygon
 
@@ -31,6 +31,16 @@ __all__ = [
     "surface_mesh",
     "to_quadratic",
 ]
+
+
+class FrontalRefinementExhausted(NativeSurfaceUnsupported, MeshValidityError):
+    """Typed refusal: frontal refinement spent its budget and left an invalid mesh.
+
+    A budget-limited frontal result that passes validation is published as
+    before. One that fails validation is refused with this type, which
+    automatic recovery treats as recoverable (it is a NativeSurfaceUnsupported)
+    while callers that catch MeshValidityError keep seeing one.
+    """
 
 
 @dataclass(frozen=True)
@@ -4016,7 +4026,19 @@ def mesh_planar_surface(
         if cancellation_check is not None:
             _check_cancellation(cancellation_check, "native surface quadratic promotion complete")
     validation_started = perf_counter()
-    assert_valid_mesh(core)
+    try:
+        assert_valid_mesh(core)
+    except MeshValidityError as error:
+        if (native_v2_report is not None
+                and native_v2_report.get("selected_route") == "frontal_delaunay_budget_limited"):
+            raise FrontalRefinementExhausted(
+                "frontal refinement exhausted its budget "
+                f"({native_v2_report.get('insertions')} of {native_v2_report.get('insertion_budget')} "
+                f"insertions, {native_v2_report.get('topology_operations')} of "
+                f"{native_v2_report.get('topology_budget')} topology operations) "
+                f"and left an invalid mesh: {error}"
+            ) from error
+        raise
     output_origin = None
     output_origin_entry = None
     if _protected_node_ids is not None:

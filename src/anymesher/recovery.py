@@ -193,8 +193,11 @@ def _prefer_analytic_trim_recipe(geometry, first, recipes):
     owner's revision-bound material charts and pass unchanged admission gates.
     Explicit native/mapped requests, spatial controls and strict requests retain
     their route. Historical circular cylinder patches retain their route too.
+    An explicit quad-first request is attempted first; the native recipe is
+    then its first fallback (it never replaces the requested method).
     """
-    if (_route_name(first) not in {'auto','quad_first'}
+    route = _route_name(first)
+    if (route not in {'auto','quad_first'}
             or first.get('order','linear')!='linear'):
         return recipes
     import anygeometry as owner
@@ -235,6 +238,9 @@ def _prefer_analytic_trim_recipe(geometry, first, recipes):
                       StructuredMeshingOptions.create(first.get('structured_options')))
     native['native_options']=replace(options,point_placement='frontal_delaunay',
                                      metric_mode='isotropic_spatial')
+    if route == 'quad_first':
+        return (recipes[0], ('native', native),
+                *(item for item in recipes[1:] if item[0] != 'native'))
     return (('native',native),*(item for item in recipes if item[0]!='native'))
 
 

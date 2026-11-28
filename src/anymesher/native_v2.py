@@ -38,6 +38,10 @@ __all__ = [
 ]
 
 _MAXIMUM_METRIC_EDGE_LENGTH = 1.4
+# A proposed point closer than this (in units of the local metric target) to a
+# vertex of the triangle it refines is a near-duplicate: inserting it can only
+# make degenerate triangles. Such a proposal is refused as geometry-limited.
+_NEAR_DUPLICATE_METRIC_DISTANCE = 1.0e-3
 
 
 def _edge(first: int, second: int) -> tuple[int, int]:
@@ -1482,6 +1486,7 @@ def frontal_delaunay_refine(
     insertions = 0
     operations = 0
     geometry_limited = 0
+    near_duplicate_rejections = 0
     geometry_limited_triangles: set[tuple[int, int, int]] = set()
     stale_entries = 0
     shared_segment_splits = 0
@@ -1725,9 +1730,16 @@ def frontal_delaunay_refine(
                     proposals = []
             if circumcentre is not None:
                 proposals = ([circumcentre,*proposals] if growth_only else [*proposals,circumcentre])
+            near_duplicate_tensor = np.mean(local_tensors, axis=0)
             for candidate in proposals:
                 key = tuple(np.rint(candidate / max(target_size * 1.0e-8, 1.0e-14)).astype(np.int64))
                 if key in rejected:
+                    continue
+                if min(float(delta @ near_duplicate_tensor @ delta)
+                       for delta in coordinates - candidate) < _NEAR_DUPLICATE_METRIC_DISTANCE ** 2:
+                    rejected.add(key)
+                    geometry_limited += 1
+                    near_duplicate_rejections += 1
                     continue
                 all_points = points
                 if not _inside_ring(candidate, all_points, triangulation.outer_loop) or any(
@@ -1834,6 +1846,8 @@ def frontal_delaunay_refine(
             for local_node_id, values in sorted(topology.shared_node_ids.items())
         ],
     }
+    if near_duplicate_rejections:
+        report["near_duplicate_rejections"] = near_duplicate_rejections
     if _split_proposal is not None:
         report["reserved_node_reuses"] = reserved_node_reuses
         report["staged_point_insertions"] = insertions + reserved_node_reuses
