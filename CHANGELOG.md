@@ -2,17 +2,30 @@
 
 ## Unreleased
 
-- Qualified-S3 preparation: the owner-authority pass before repair evaluates only the triangles' owner normals
-  (the only ones repair uses), not every shell. Quads are checked by the existing pass after repair. A fixed
-  check confirms that every non-triangle input shell reached that pass unchanged: same id and kind, face, face-use
-  grouping, corner coordinates in order (exact) and routed UV, with the geometry revision unchanged. If any shell
-  fails the check, or if anything after the reduced pass raises, the original full pass over the input mesh
-  is replayed first, and its refusal wins. Meshes, owner normals, sources and S3 records are bit-identical. Refusals
-  keep their type, message and element; **only their timing changes**: a model whose quad lacks owner authority is
-  now refused after the repair request instead of before it (owner decision, 2026-11-28). Not defended, as
-  before: changing the prepared geometry during the call. It is now refused (`S3OwnerAuthorityError`, "prepared
-  geometry changed during qualified-S3 preparation") instead of being evaluated against the changed state.
-  Measured on the tripod (86,311 shells, 2,553 triangles): the pass before repair goes from 27 s to about 1 s.
+- Qualified-S3 preparation checks quad owner authority after repair (contract P1, owner decision 2026-11-28).
+  The owner-authority pass before repair evaluates only the triangles' owner normals, the only ones repair
+  uses; quads are checked by the existing pass after repair.
+  - **When it applies:** only for library inputs: an exact `Mesh` and `GeometryModel` outside a transaction, exact
+    `S3RepairPolicy`/`S3QualityPolicy` types, a NumPy error state without `"call"`, and library or plain data
+    throughout (every mesh attribute, the geometry tolerance, and the used faces, surfaces and boundary curves).
+    All other inputs take the original route unchanged.
+  - **How it stays exact:** the pass-1 inputs of every shell (kind, face, face-use grouping, exact corner
+    coordinates in order, routed UV) are snapshotted before repair. Every quad must reach the pass after repair on
+    those same inputs, with the geometry revision unchanged. If a quad does not, or anything after the reduced pass
+    raises, the original full pass over the input mesh is replayed first and its refusal wins.
+  - **Results:** for library inputs, meshes, owner normals, sources and S3 records are bit-identical. Refusals keep
+    their type, message, element, cause and context; **only their timing changes**: a model whose quad lacks owner
+    authority is refused after the repair request instead of before it. Side effects of that earlier repair work,
+    such as NumPy or Python warnings emitted before the late refusal, are part of the accepted timing change.
+  - **Inputs changed during the call:** if the caller's mesh or the prepared geometry no longer matches the snapshot,
+    the result is a typed refusal (`S3OwnerAuthorityError`, "qualified-S3 inputs changed during preparation") and
+    never an admission.
+  - **Not defended:** caller hooks. Subclasses of library types, custom surfaces or maps, copy hooks, custom
+    policies, NumPy error callbacks and monkeypatching may observe the new evaluation order, and may then see a
+    different refusal or exception. The input snapshot still keeps such a case from being admitted where
+    the original route refuses.
+  - **Measured** on the tripod (86,311 shells, 2,553 triangles, development PC): the pass before repair goes from
+    27 s to 1.8 s, and the mesh job from 330 s to 308 s, with an identical digest.
 
 - CI: the full-profile pytest legs run the whole suite (no `--maxfail=1`, `--continue-on-collection-errors`) and list failed test ids per leg
   (`tools/ci_failed_ids.py`, job summary and artifact), so a red leg can be compared with `main` by test id.

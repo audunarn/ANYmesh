@@ -312,17 +312,17 @@ def _corner_rows(mesh: Mesh, element_id: int):
 _PLAIN_SCALARS = frozenset({type(None), bool, int, float, complex, str, bytes, UUID})
 _PLAIN_CONTAINERS = frozenset({dict, list, tuple, set, frozenset})
 _LIBRARY_ROOTS = frozenset({"anygeometry", "anymesher"})
+_NUMERIC_KINDS = frozenset("biufc")
 
 
 def _library_plain(roots, *, skip=()) -> bool:
     """Whether everything reachable from ``roots`` is library data or plain data.
 
-    The identity contract (library types and plain containers) stated as one
-    fixed rule: exact builtin scalars, exact containers, exact NumPy arrays of
-    numeric dtype and NumPy scalars, and objects whose exact type is defined in
-    ANYgeometry or ANYmesh, followed through their attributes.  Nothing is
-    called on a value whose type is not exact, so no caller hook runs here.
-    Anything else (subclasses, callables, classes, custom mappings) fails.
+    Exact builtin scalars, exact containers, exact NumPy arrays and scalars of
+    numeric dtype, and objects whose exact type is defined in ANYgeometry or
+    ANYmesh (followed through their ``__dict__`` and ``__slots__``).  Only
+    ``type()`` and attribute reads through ``object.__getattribute__`` are
+    used, so nothing defined by a caller runs here.  Anything else fails.
     """
     stack = list(roots)
     seen = {id(value) for value in skip}
@@ -335,17 +335,23 @@ def _library_plain(roots, *, skip=()) -> bool:
         if kind in _PLAIN_SCALARS:
             continue
         if kind in _PLAIN_CONTAINERS:
-            stack.extend(value.items() if kind is dict else value)
+            if kind is dict:
+                stack.extend(value.keys())
+                stack.extend(value.values())
+            else:
+                stack.extend(value)
             continue
         if kind is np.ndarray:
-            if value.dtype.kind not in "biufc":
+            if value.dtype.kind not in _NUMERIC_KINDS:
                 return False
             continue
-        if isinstance(value, np.generic) and kind.__module__ == "numpy":
+        if issubclass(kind, np.generic):
+            if kind.__module__ != "numpy" or np.dtype(kind).kind not in _NUMERIC_KINDS:
+                return False
             continue
         if kind.__module__.partition(".")[0] not in _LIBRARY_ROOTS:
             return False
-        if isinstance(value, Enum):
+        if issubclass(kind, Enum):
             continue
         try:
             state = object.__getattribute__(value, "__dict__")
@@ -365,68 +371,125 @@ def _library_plain(roots, *, skip=()) -> bool:
     return True
 
 
-def _deferred_quad_authority_supported(geometry, mesh) -> bool:
-    """Whether owner evaluation order is unobservable, so quads may be checked last.
+def _deferred_quad_authority_supported(
+    geometry, mesh, repair_policy, quality_policy, target_policy,
+) -> bool:
+    """Whether quads may be checked after repair (contract P1, owner 2026-11-28).
 
-    Only an exact ``Mesh`` and an exact ``GeometryModel`` outside a
-    transaction qualify, and everything reachable from the mesh and from the
-    faces and boundary edges it uses must be library or plain data
-    (``_library_plain``).  A fixed gate: it does not depend on the values
-    evaluated.  Everything else keeps the original order.
+    Only an exact ``Mesh`` and ``GeometryModel`` outside a transaction, exact
+    S3 policy types, a NumPy error state without ``"call"`` and library or
+    plain data throughout (``_library_plain``: every mesh attribute, the
+    geometry tolerance, the used faces and their boundary edges) qualify.
+    A fixed gate that does not depend on the values evaluated.  Caller hooks
+    are not defended beyond it; the input snapshot keeps them fail-closed.
     """
     if type(mesh) is not Mesh or type(geometry) is not GeometryModel:
         return False
+    if (type(repair_policy) is not S3RepairPolicy
+            or type(quality_policy) is not S3QualityPolicy
+            or (target_policy is not None and type(target_policy) is not S3QualityPolicy)):
+        return False
+    if any(mode == "call" for mode in np.geterr().values()):
+        return False
     if getattr(geometry, "_transaction_journal", None) is not None:
         return False
-    if not _library_plain([getattr(mesh, field.name) for field in fields(Mesh)], skip=(geometry,)):
+    try:
+        mesh_state = object.__getattribute__(mesh, "__dict__")
+    except AttributeError:
+        return False
+    if type(mesh_state) is not dict or not _library_plain(
+            list(mesh_state.values()) + [repair_policy, quality_policy, target_policy],
+            skip=(geometry,)):
         return False
     try:
         faces = [geometry.faces[face_id] for face_id in sorted(set(_element_face_map(mesh).values()))]
         edges = [geometry.edges[use.edge] for face in faces
                  for loop in (face.loop, *face.holes) for use in loop]
+        tolerance = geometry.tolerance
     except Exception:
         return False
-    return _library_plain(faces + edges, skip=(geometry,))
+    return _library_plain(faces + edges + [tolerance], skip=(geometry,))
 
 
-def _deferred_owner_cells_unchanged(
-    mesh: Mesh,
+def _float_key(value):
+    """Exact identity of what ``np.asarray(value, dtype=float)`` makes of it."""
+    if value is None:
+        return None
+    try:
+        made = np.asarray(value, dtype=float)
+    except Exception as error:
+        return ("unreadable", type(error))
+    return (made.shape, made.tobytes())
+
+
+def _owner_input_key(mesh: Mesh, element_id: int, face_by_element, uv):
+    """The inputs of ``_physical_owner_normal`` for one shell, as exact bytes."""
+    try:
+        corners = _float_key(_corner_rows(mesh, element_id))
+    except Exception as error:
+        corners = ("unreadable", type(error))
+    return (face_by_element.get(element_id), element_id in mesh.quads,
+            element_id in mesh.tris, corners, _float_key(uv))
+
+
+def _corner_rows(mesh: Mesh, element_id: int):
+    return [mesh.nodes[node_id] for node_id in mesh.corners_of(element_id)]
+
+
+def _owner_input_snapshot(mesh: Mesh, trace: Mapping[str, Any]) -> dict[str, Any]:
+    """Pass-1 inputs of every input shell, taken before repair runs."""
+    faces, uv = trace["face_by_element"], trace["projected_uv"]
+    return {
+        "face_use_ids": dict(trace["face_use_ids"]),
+        "projected_uv": uv,
+        "shells": {element_id: _owner_input_key(mesh, element_id, faces, uv.get(element_id))
+                   for element_id in sorted(mesh.shells)},
+    }
+
+
+def _readable(key) -> bool:
+    return key[3][0] != "unreadable" and (key[4] is None or key[4][0] != "unreadable")
+
+
+def _deferred_owner_inputs_unchanged(
     made: Mesh,
     triangle_ids: Sequence[int],
-    pass_one: Mapping[str, Any],
+    snapshot: Mapping[str, Any],
     pass_two: Mapping[str, Any],
 ) -> bool:
-    """Whether pass 2 evaluated every non-triangle input shell on identical inputs.
+    """Whether pass 2 evaluated every non-triangle input shell on its pass-1 inputs.
 
-    ``_physical_owner_normal`` depends on the geometry (revision checked by
-    the caller), the face association, the face-use grouping, the corner
-    coordinates in order and the routed UV.  Equal inputs give the same
-    outcome, so pass 2 then stands for the original pass-1 check.
+    Equal inputs give the same outcome, so pass 2 then stands for the
+    original pass-1 check of those shells.
     """
-    triangles = set(triangle_ids)
-    first_faces = pass_one["face_by_element"]
-    second_faces = pass_two["face_by_element"]
-    if pass_one["face_use_ids"] != pass_two["face_use_ids"]:
+    if snapshot["face_use_ids"] != pass_two["face_use_ids"]:
         return False
-    first_uv = pass_one["projected_uv"]
-    second_uv = pass_two["projected_uv"]
-    for element_id in sorted(mesh.shells):
+    triangles = set(triangle_ids)
+    faces, uv = pass_two["face_by_element"], pass_two["projected_uv"]
+    for element_id, key in snapshot["shells"].items():
         if element_id in triangles:
             continue
-        if (element_id not in made.quads or element_id in made.tris
-                or element_id not in mesh.quads or element_id in mesh.tris):
+        if not _readable(key) or not key[1] or key[2]:
             return False
-        if first_faces.get(element_id) != second_faces.get(element_id):
-            return False
-        try:
-            corners = (_corner_rows(mesh, element_id), _corner_rows(made, element_id))
-        except Exception:
-            return False
-        if not _same_float_rows(*corners):
-            return False
-        if not _same_float_rows(first_uv.get(element_id), second_uv.get(element_id)):
+        if _owner_input_key(made, element_id, faces, uv.get(element_id)) != key:
             return False
     return True
+
+
+def _owner_inputs_intact(geometry, mesh: Mesh, revision, snapshot) -> bool:
+    """Whether the caller's mesh and the geometry still match the snapshot."""
+    if geometry.revision != revision:
+        return False
+    try:
+        faces = _element_face_map(mesh)
+        uses = _face_use_ids(geometry)
+        if uses != snapshot["face_use_ids"] or set(mesh.shells) != set(snapshot["shells"]):
+            return False
+        uv = snapshot["projected_uv"]
+        return all(_owner_input_key(mesh, element_id, faces, uv.get(element_id)) == key
+                   for element_id, key in snapshot["shells"].items())
+    except Exception:
+        return False
 
 
 # A node whose owner-side element normals sum to less than this fraction of
@@ -599,7 +662,7 @@ def prepare_qualified_s3_mesh(
     before_cells = _publication_pin(mesh) if certified_uv else None
     policies = dict(repair_policy=repair_policy, quality_policy=quality_policy,
                     target_policy=target_policy)
-    if not _deferred_quad_authority_supported(geometry, mesh):
+    if not _deferred_quad_authority_supported(geometry, mesh, **policies):
         # Evaluation order could be observable: keep the original route.
         return _qualify_after_triangle_owners(
             mesh, geometry, triangle_ids, certified_uv, before_cells,
@@ -615,24 +678,29 @@ def prepare_qualified_s3_mesh(
             mesh, geometry, triangle_ids, certified_uv, before_cells,
             pass_one, pass_two, deferred=True, **policies,
         )
-        unchanged = (geometry.revision == revision
-                     and _deferred_owner_cells_unchanged(mesh, made, triangle_ids, pass_one, pass_two))
-    except Exception as error:  # replayed below, outside this handler
+        unchanged = (geometry.revision == revision and _deferred_owner_inputs_unchanged(
+            made, triangle_ids, pass_one["snapshot"], pass_two))
+    except Exception as error:  # decided below, outside this handler
         failure = error
     if failure is None and unchanged:
         return made, record
-    if geometry.revision != revision:
-        if failure is not None:
-            _reraise_unchanged(failure)
-        raise S3OwnerAuthorityError(
-            "prepared geometry changed during qualified-S3 preparation"
-        )
+    snapshot = pass_one.get("snapshot")
+    if snapshot is None:
+        # Repair never started: the input is as pass 1 saw it.
+        if geometry.revision != revision:
+            raise S3OwnerAuthorityError(_INPUTS_CHANGED)
+    elif not _owner_inputs_intact(geometry, mesh, revision, snapshot):
+        # The original pass 1 can no longer be replayed faithfully.
+        raise S3OwnerAuthorityError(_INPUTS_CHANGED)
     # The original full pass 1 over every shell of the input mesh decides,
     # exactly as before repair: its refusal wins.
     _shell_owner_authority(geometry, mesh, _certified_uv=certified_uv)
     if failure is not None:
         _reraise_unchanged(failure)
     return made, record
+
+
+_INPUTS_CHANGED = "qualified-S3 inputs changed during preparation (prepared geometry or caller mesh)"
 
 
 def _reraise_unchanged(error: BaseException) -> None:
@@ -671,6 +739,8 @@ def _qualify_after_triangle_owners(
         geometry, mesh, _certified_uv=certified_uv,
         _element_ids=triangle_ids if deferred else None, _trace=pass_one,
     )
+    if deferred:
+        pass_one["snapshot"] = _owner_input_snapshot(mesh, pass_one)
     repair_input = mesh
     if certified_uv:
         # The live boundary registry owns immutable geometry views and proof

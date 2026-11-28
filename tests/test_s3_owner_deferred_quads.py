@@ -18,12 +18,12 @@ from anymesher.mesh import Mesh
 QUAD, TRI = 10, 20
 
 
-def mixed(*, quad_owner=True):
+def mixed(*, quad_owner=True, tolerance=None):
     """Admitted mixed Q4/S3 model: quad 10 on one plate, triangle 20 on another.
 
     Nodes 1 and 4 belong to the quad only, node 5 to the triangle only.
     """
-    geometry = GeometryModel()
+    geometry = GeometryModel() if tolerance is None else GeometryModel(tolerance=tolerance)
     points = geometry.add_points(((0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.), (2., .5, 0.)))
     quad_face = geometry.add_plate(points[:4])
     tri_face = geometry.add_plate((points[1], points[4], points[2]))
@@ -215,7 +215,7 @@ def test_geometry_changed_during_preparation_is_refused(monkeypatch, quad_owner)
         return result
 
     monkeypatch.setattr(production, 'repair_s3_admission', repair)
-    with pytest.raises(production.S3OwnerAuthorityError, match='geometry changed during'):
+    with pytest.raises(production.S3OwnerAuthorityError, match='inputs changed during'):
         production.prepare_qualified_s3_mesh(mesh, geometry)
 
 
@@ -409,6 +409,133 @@ def test_custom_node_mapping_keeps_original_refusal():
 
 def test_library_plain_gate_accepts_library_inputs_and_rejects_callables():
     geometry, mesh, _, _ = mixed()
-    assert production._deferred_quad_authority_supported(geometry, mesh)
+    policies = (production.DEFAULT_S3_REPAIR_POLICY, production.DEFAULT_S3_QUALITY_POLICY,
+                production.S3_TARGET_QUALITY_POLICY)
+    assert production._deferred_quad_authority_supported(geometry, mesh, *policies)
     mesh.hybrid_diagnostics = {'hook': lambda: None}
-    assert not production._deferred_quad_authority_supported(geometry, mesh)
+    assert not production._deferred_quad_authority_supported(geometry, mesh, *policies)
+
+
+
+# --- Codex round 3 and contract P1 (owner, 2026-11-28): caller hooks keep the
+# original route; a mid-call change of the caller's inputs is a typed refusal,
+# never an admission.
+
+class _RestoringPayload:
+    """A caller object whose copy hook restores quad-only node 1 in the caller's mesh."""
+
+    def __init__(self, mesh):
+        self.mesh = mesh
+
+    def __deepcopy__(self, memo):
+        self.mesh.nodes[1] = np.array((0., 0., 0.))
+        return self
+
+
+def _without_node_one():
+    geometry, mesh, _, _ = mixed()
+    del mesh.nodes[1]
+    return geometry, mesh
+
+
+@pytest.mark.parametrize('where', ['nested_dict', 'attribute', 'numpy_void'])
+def test_hidden_copy_hook_payload_keeps_original_refusal(where):
+    geometry, mesh = _without_node_one()
+    payload = _RestoringPayload(mesh)
+    if where == 'nested_dict':
+        mesh.hybrid_diagnostics = {'outer': {'payload': payload}, 'warmup': 0}
+    elif where == 'attribute':
+        mesh.boundary_registry = payload
+    else:
+        mesh.hybrid_diagnostics = {'value': np.array((payload,), dtype=[('p', object)])[()]}
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 has incomplete owner-normal geometry'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+    assert 1 not in mesh.nodes
+
+
+def test_hostile_class_attribute_is_not_touched_by_the_gate():
+    geometry, mesh, _, _ = mixed(quad_owner=False)
+
+    class Hostile:
+        @property
+        def __class__(self):
+            raise RuntimeError('class probed')
+
+    mesh.hybrid_diagnostics = {'value': Hostile()}
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 face 1 lacks authoritative Sheet/FaceUse normal'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_custom_tolerance_policy_keeps_original_refusal():
+    from anygeometry.tolerance import TolerancePolicy
+    armed = {'on': False}
+
+    class CancelTolerance(TolerancePolicy):
+        def __getattribute__(self, name):
+            if name == 'angular' and armed['on']:
+                raise KeyboardInterrupt('tolerance read')
+            return super().__getattribute__(name)
+
+    geometry, mesh, _, _ = mixed(quad_owner=False, tolerance=CancelTolerance())
+    armed['on'] = True
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 face 1 lacks authoritative Sheet/FaceUse normal'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_custom_repair_policy_keeps_original_refusal():
+    from anymesher.s3_repair import S3RepairPolicy
+
+    armed = {'on': False}
+
+    class CancelPolicy(S3RepairPolicy):
+        def __getattribute__(self, name):
+            if name == 'maximum_winding_repairs' and armed['on']:
+                raise KeyboardInterrupt('policy read')
+            return super().__getattribute__(name)
+
+    geometry, mesh, _, _ = mixed(quad_owner=False)
+    mesh.tris[TRI] = tuple(reversed(mesh.tris[TRI]))
+    policy = CancelPolicy()
+    armed['on'] = True
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 face 1 lacks authoritative Sheet/FaceUse normal'):
+        production.prepare_qualified_s3_mesh(mesh, geometry, repair_policy=policy)
+
+
+def test_numpy_error_callback_keeps_original_refusal():
+    geometry, mesh, _, _ = mixed(quad_owner=False)
+    mesh.nodes[5] = np.array((1e155, .5, 0.))
+
+    def cancel(kind, flag):
+        raise KeyboardInterrupt('numpy error callback')
+
+    previous = np.seterrcall(cancel)
+    try:
+        with np.errstate(over='call'):
+            with pytest.raises(production.S3OwnerAuthorityError,
+                               match='shell element 10 face 1 lacks authoritative Sheet/FaceUse normal'):
+                production.prepare_qualified_s3_mesh(mesh, geometry)
+    finally:
+        np.seterrcall(previous)
+
+
+@pytest.mark.parametrize('fault', ['quad_coordinates', 'none'])
+def test_caller_mesh_changed_during_repair_is_a_typed_refusal(monkeypatch, fault):
+    """Never an admission: the original pass 1 cannot be replayed on changed inputs."""
+    geometry, mesh, _, _ = mixed()
+    if fault == 'quad_coordinates':
+        mesh.nodes[1] = np.array((np.nan, 0., 0.))
+    original = production.repair_s3_admission
+
+    def repair(mesh_, **kwargs):
+        result = original(mesh_, **kwargs)
+        mesh.nodes[1] = np.array((0., 0., 1e-3))
+        result.mesh.nodes[1] = np.array((0., 0., 1e-3))
+        return result
+
+    monkeypatch.setattr(production, 'repair_s3_admission', repair)
+    with pytest.raises(production.S3OwnerAuthorityError, match='inputs changed during preparation'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
