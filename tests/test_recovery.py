@@ -224,3 +224,75 @@ def test_explicit_quad_first_request_is_attempted_before_the_analytic_native_rec
     # generator; it keeps the native-first order (Codex r4).
     bare = {'strategy': 'quad_first', 'order': 'linear', 'native_options': settings, 'recombine': True}
     assert [method for method, _ in _prefer_analytic_trim_recipe(geometry, bare, _attempt_options(bare, None))][0] == 'native'
+
+
+def _plate_with_arc_edge() -> GeometryModel:
+    from math import pi
+    from anygeometry import EllipticArc
+    geometry = _plate()
+    start, end = geometry.add_points(((4.0, 0.0, 0.0), (3.0, 1.0, 0.0)))
+    geometry.add_curve(start, end, EllipticArc((3.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.0, pi / 2))
+    return geometry
+
+
+def _quad_refuses_plainly(monkeypatch, error):
+    import anymesher.recovery as recovery
+    generate = recovery.generate_hybrid_mesh_result
+    calls = []
+
+    def fake(geometry, **options):
+        calls.append(options.get("strategy"))
+        if options.get("quad_options") is not None:
+            raise error
+        return generate(_plate(), **options)
+
+    monkeypatch.setattr(recovery, "generate_hybrid_mesh_result", fake)
+    return calls
+
+
+def test_reordered_quad_first_refusal_never_does_worse_than_native_first(monkeypatch):
+    """Codex r5: the reorder exposed plain MeshErrors that native-first never reached (a literal
+    quad_first strategy, NURBS with explicit native options, an empty face selection). A reordered
+    quad-first attempt that raises a non-recoverable MeshError is recorded and the native recipe runs next."""
+    from anymesher.errors import MeshError
+    from anymesher.recovery import _attempt_options, _prefer_analytic_trim_recipe
+    geometry = _plate_with_arc_edge()
+    request = {'strategy': 'auto', 'quad_options': QuadMeshingOptions(), 'order': 'linear'}
+    assert [m for m, _ in _prefer_analytic_trim_recipe(geometry, request, _attempt_options(request, None))][:2] \
+        == ['quad_first', 'native']
+    _quad_refuses_plainly(monkeypatch, MeshError("quad-first requires at least one selected face"))
+    result = generate_automatic_mesh_result(geometry, automation=MeshAutomationOptions(), strategy="auto",
+        quad_options=QuadMeshingOptions(), target_size=0.25, order="linear", native_backend="python")
+    assert result.status == "ready" and result.selected_method == "native"
+    assert [(a["method"], a["status"], a.get("error_type")) for a in result.attempts][:2] == [
+        ("quad_first", "rejected", "MeshError"), ("native", "selected", None)]
+
+
+def test_reordered_quad_first_plain_refusal_still_raises_when_strict_or_out_of_time(monkeypatch):
+    from anymesher.errors import MeshError
+    from anymesher.recovery import MeshRecoveryIncomplete
+    plain = MeshError("plain quad refusal")
+    _quad_refuses_plainly(monkeypatch, plain)
+    with pytest.raises(MeshError) as caught:
+        generate_automatic_mesh_result(_plate_with_arc_edge(), automation=MeshAutomationOptions(strict_method=True),
+            strategy="auto", quad_options=QuadMeshingOptions(), target_size=0.25, order="linear",
+            native_backend="python")
+    assert caught.value is plain
+    expired = MeshRecoveryIncomplete("automatic meshing time budget expired during test")
+    _quad_refuses_plainly(monkeypatch, expired)
+    with pytest.raises(MeshRecoveryIncomplete) as caught:
+        generate_automatic_mesh_result(_plate_with_arc_edge(), automation=MeshAutomationOptions(),
+            strategy="auto", quad_options=QuadMeshingOptions(), target_size=0.25, order="linear",
+            native_backend="python")
+    assert caught.value is expired
+
+
+def test_unreordered_quad_first_plain_refusal_is_unchanged(monkeypatch):
+    """Without the analytic hint nothing was reordered: a plain MeshError still stops recovery as on b16ac98."""
+    from anymesher.errors import MeshError
+    plain = MeshError("plain quad refusal")
+    _quad_refuses_plainly(monkeypatch, plain)
+    with pytest.raises(MeshError) as caught:
+        generate_automatic_mesh_result(_plate(), automation=MeshAutomationOptions(), strategy="auto",
+            quad_options=QuadMeshingOptions(), target_size=0.25, order="linear", native_backend="python")
+    assert caught.value is plain

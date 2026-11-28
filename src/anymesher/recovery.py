@@ -26,6 +26,7 @@ from .quad.front import FrontNoCandidate, FrontRejected
 from .quad.public_integration import QuadCapabilityMissing, QuadPublicUnsupported
 from .s3_quality import S3QualityError
 from .s3_repair import S3RepairError
+from ._stage_cancellation import _StageCancelled
 
 
 try:
@@ -372,6 +373,13 @@ def generate_automatic_mesh_result(
         recipes = original_recipes[:1]
     else:
         recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
+    # The analytic hint moved an executable quad-first request ahead of the native
+    # recipe. That attempt must never do worse than the native-first order did:
+    # if it raises a non-recoverable MeshError, it is recorded as rejected and the
+    # native recipe runs next, exactly as before the reorder.
+    quad_first_ahead = (not policy.strict_method and recipes is not original_recipes
+                        and len(recipes) > 1 and recipes[0][0] == 'quad_first'
+                        and recipes[1][0] == 'native')
     native_hint = (not policy.strict_method and curvilinear_recovery_selection is None
                    and recipes[0][0] == "native" and original_recipes[0][0] == "auto")
     if curvilinear_recovery_selection is not None:
@@ -415,8 +423,13 @@ def generate_automatic_mesh_result(
                 method == "mapped"
                 and str(error).startswith("explicit mapped strategy")
             )
+            reordered_quad_rejection = (
+                quad_first_ahead and method == "quad_first" and recipe is recipes[0][1]
+                and not isinstance(error, (MeshRecoveryIncomplete, _StageCancelled))
+            )
             if policy.strict_method or (
                 not isinstance(error, _RECOVERABLE) and not mapped_rejection
+                and not reordered_quad_rejection
             ):
                 raise
             if first_recoverable is None:
