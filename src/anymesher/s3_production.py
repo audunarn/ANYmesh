@@ -306,6 +306,51 @@ def _corner_rows(mesh: Mesh, element_id: int):
     return [mesh.nodes[node_id] for node_id in mesh.corners_of(element_id)]
 
 
+_EXACT_NUMBERS = (float, int, np.float64, np.float32, np.int64, np.int32)
+
+
+def _library_object(value) -> bool:
+    return value is None or type(value).__module__.partition(".")[0] == "anygeometry"
+
+
+def _plain_coordinates(value) -> bool:
+    if type(value) is np.ndarray:
+        return value.dtype.kind in "fiu"
+    return type(value) in (tuple, list) and all(type(item) in _EXACT_NUMBERS for item in value)
+
+
+def _deferred_quad_authority_supported(geometry, mesh) -> bool:
+    """Whether owner evaluation order is unobservable, so quads may be checked last.
+
+    Only an exact ``Mesh`` with plain coordinates and an exact ``GeometryModel``
+    outside a transaction, whose faces, maps and boundary curves are ANYgeometry
+    library objects, qualifies.  Subclasses and custom maps can keep state
+    between evaluations; they keep the original order.  A fixed gate: it does
+    not depend on the values being evaluated.
+    """
+    if type(mesh) is not Mesh or type(geometry) is not GeometryModel:
+        return False
+    if getattr(geometry, "_transaction_journal", None) is not None:
+        return False
+    try:
+        for face_id in set(_element_face_map(mesh).values()):
+            face = geometry.faces[face_id]
+            if not (_library_object(face) and _library_object(face.surface)
+                    and _library_object(face.parameterization)):
+                return False
+            for loop in (face.loop, *face.holes):
+                for use in loop:
+                    if not _library_object(geometry.edges[use.edge].curve):
+                        return False
+        for element_id in mesh.shells:
+            for node_id in mesh.corners_of(element_id):
+                if not _plain_coordinates(mesh.nodes[node_id]):
+                    return False
+    except Exception:
+        return False
+    return True
+
+
 def _deferred_owner_cells_unchanged(
     mesh: Mesh,
     made: Mesh,
@@ -514,6 +559,14 @@ def prepare_qualified_s3_mesh(
     _element_face_map(mesh)
     certified_uv = _validated_curvilinear_reference_uv(geometry, mesh)
     before_cells = _publication_pin(mesh) if certified_uv else None
+    policies = dict(repair_policy=repair_policy, quality_policy=quality_policy,
+                    target_policy=target_policy)
+    if not _deferred_quad_authority_supported(geometry, mesh):
+        # Evaluation order could be observable: keep the original route.
+        return _qualify_after_triangle_owners(
+            mesh, geometry, triangle_ids, certified_uv, before_cells,
+            {}, {}, deferred=False, **policies,
+        )
     revision = geometry.revision
     pass_one: dict[str, Any] = {}
     pass_two: dict[str, Any] = {}
@@ -522,10 +575,7 @@ def prepare_qualified_s3_mesh(
     try:
         made, record = _qualify_after_triangle_owners(
             mesh, geometry, triangle_ids, certified_uv, before_cells,
-            pass_one, pass_two,
-            repair_policy=repair_policy,
-            quality_policy=quality_policy,
-            target_policy=target_policy,
+            pass_one, pass_two, deferred=True, **policies,
         )
         unchanged = (geometry.revision == revision
                      and _deferred_owner_cells_unchanged(mesh, made, triangle_ids, pass_one, pass_two))
@@ -535,7 +585,7 @@ def prepare_qualified_s3_mesh(
         return made, record
     if geometry.revision != revision:
         if failure is not None:
-            raise failure
+            _reraise_unchanged(failure)
         raise S3OwnerAuthorityError(
             "prepared geometry changed during qualified-S3 preparation"
         )
@@ -543,8 +593,22 @@ def prepare_qualified_s3_mesh(
     # exactly as before repair: its refusal wins.
     _shell_owner_authority(geometry, mesh, _certified_uv=certified_uv)
     if failure is not None:
-        raise failure
+        _reraise_unchanged(failure)
     return made, record
+
+
+def _reraise_unchanged(error: BaseException) -> None:
+    """Re-raise a stored exception with the context it was first raised with.
+
+    ``raise`` would replace ``__context__`` with any exception the caller is
+    handling; the original route raised it only once.
+    """
+    context, suppress = error.__context__, error.__suppress_context__
+    try:
+        raise error
+    finally:
+        error.__context__ = context
+        error.__suppress_context__ = suppress
 
 
 def _qualify_after_triangle_owners(
@@ -556,6 +620,7 @@ def _qualify_after_triangle_owners(
     pass_one: dict[str, Any],
     pass_two: dict[str, Any],
     *,
+    deferred: bool,
     repair_policy: S3RepairPolicy,
     quality_policy: S3QualityPolicy,
     target_policy: S3QualityPolicy | None,
@@ -566,7 +631,7 @@ def _qualify_after_triangle_owners(
     # identical inputs, by the caller replaying the full original pass.
     shell_owners, _ = _shell_owner_authority(
         geometry, mesh, _certified_uv=certified_uv,
-        _element_ids=triangle_ids, _trace=pass_one,
+        _element_ids=triangle_ids if deferred else None, _trace=pass_one,
     )
     repair_input = mesh
     if certified_uv:

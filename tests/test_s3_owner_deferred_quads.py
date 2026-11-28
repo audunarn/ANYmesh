@@ -217,3 +217,138 @@ def test_geometry_changed_during_preparation_is_refused(monkeypatch, quad_owner)
     monkeypatch.setattr(production, 'repair_s3_admission', repair)
     with pytest.raises(production.S3OwnerAuthorityError, match='geometry changed during'):
         production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+# --- Codex round 1: inputs that are not exact library objects keep the original route.
+# Expected outcomes are those of b16ac98 (recorded in codex-r1.md).
+
+def test_stateful_custom_surface_keeps_original_refusal():
+    from anygeometry import Plane
+    geometry, mesh, quad_face, tri_face = mixed()
+    state = {'enabled': False}
+
+    class QuadPlane(Plane):
+        def evaluate(self, u, v):
+            if not state['enabled']:
+                raise ValueError('quad normal is disabled')
+            return super().evaluate(u, v)
+
+    class TrianglePlane(Plane):
+        def evaluate(self, u, v):
+            state['enabled'] = True
+            return super().evaluate(u, v)
+
+    geometry.set_face_parameterization(quad_face, QuadPlane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    geometry.set_face_parameterization(tri_face, TrianglePlane((1, 0, 0), (1, 0, 0), (0, 1, 0)))
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 face 1 owner-normal evaluation failed') as made:
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+    assert type(made.value.__cause__) is ValueError
+
+
+def test_order_sensitive_custom_surface_keeps_original_normals():
+    from anygeometry import Plane
+    geometry, mesh, quad_face, tri_face = mixed()
+    first = {}
+
+    class QuadMap(Plane):
+        def evaluate(self, u, v):
+            label = first.setdefault('face', 'quad')
+            point = super().evaluate(u, v)
+            return point + np.array((0., 0., .25 * u if label == 'triangle' else 0.))
+
+    class TriMap(Plane):
+        def evaluate(self, u, v):
+            first.setdefault('face', 'triangle')
+            return super().evaluate(u, v)
+
+    geometry.set_face_parameterization(quad_face, QuadMap((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    geometry.set_face_parameterization(tri_face, TriMap((1, 0, 0), (1, 0, 0), (0, 1, 0)))
+    _, record = production.prepare_qualified_s3_mesh(mesh, geometry)
+    assert record['element_owner_normals']['10'] == [0.0, 0.0, 1.0]
+
+
+def test_mesh_subclass_copy_hook_keeps_original_refusal():
+    import copy
+    geometry, canonical, _, _ = mixed()
+
+    class RepairCopyMesh(Mesh):
+        def __deepcopy__(self, memo):
+            self.nodes[1][0] = 0.
+            made = copy.deepcopy(Mesh(**vars(self)), memo)
+            made.nodes[5] = np.array((1., .5, 0.))
+            return made
+
+    mesh = RepairCopyMesh(**vars(canonical))
+    mesh.nodes[1] = np.array((np.nan, 0., 0.))
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 has invalid coordinates for owner-normal projection'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+    assert np.isnan(mesh.nodes[1][0])
+
+
+def test_open_geometry_transaction_keeps_original_refusal():
+    from anygeometry import Plane
+    geometry, mesh, quad_face, tri_face = mixed(quad_owner=False)
+
+    class TrianglePlane(Plane):
+        def evaluate(self, u, v):
+            if not any(use.face_id == quad_face for use in geometry.face_uses.values()):
+                geometry.add_sheet((quad_face,))
+            return super().evaluate(u, v)
+
+    geometry.set_face_parameterization(tri_face, TrianglePlane((1, 0, 0), (1, 0, 0), (0, 1, 0)))
+    with geometry.transaction():
+        with pytest.raises(production.S3OwnerAuthorityError,
+                           match='shell element 10 face 1 lacks authoritative Sheet/FaceUse normal'):
+            production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_cancellation_from_a_custom_triangle_surface_keeps_original_refusal():
+    from anygeometry import Plane
+    geometry, mesh, quad_face, tri_face = mixed(quad_owner=False)
+
+    class CancellationPlane(Plane):
+        def evaluate(self, u, v):
+            raise KeyboardInterrupt('cancel from triangle map')
+
+    geometry.set_face_parameterization(tri_face, CancellationPlane((1, 0, 0), (1, 0, 0), (0, 1, 0)))
+    with pytest.raises(production.S3OwnerAuthorityError, match='lacks authoritative'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_refused_call_does_not_change_a_later_call_with_custom_surface():
+    from anygeometry import Plane
+    geometry, mesh, quad_face, tri_face = mixed()
+    state = {'locked': False}
+
+    class TrianglePlane(Plane):
+        def local_uv(self, point):
+            if state['locked']:
+                raise ValueError('trim inverse is locked')
+            return super().local_uv(point)
+
+    geometry.set_face_parameterization(tri_face, TrianglePlane((1, 0, 0), (1, 0, 0), (0, 1, 0)))
+    mesh.nodes[1] = np.array((np.nan, 0., 0.))
+    with pytest.raises(production.S3OwnerAuthorityError, match='invalid coordinates'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+    mesh.nodes[1][0] = 0.
+    state['locked'] = True
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 20 face 2 owner-normal evaluation failed'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_reraised_failure_keeps_its_context_inside_a_caller_handler():
+    from anymesher.errors import MeshError
+    geometry, mesh, _, _ = mixed()
+    mesh.nodes[1] = np.array((1., 0., -1.))
+    mesh.nodes[4] = np.array((1., 1., -1.))
+    try:
+        raise LookupError('active caller error')
+    except LookupError:
+        with pytest.raises(production.S3OwnerAuthorityError,
+                           match='qualified mixed-shell nodal normal construction failed') as made:
+            production.prepare_qualified_s3_mesh(mesh, geometry)
+    assert type(made.value.__cause__) is MeshError
+    assert type(made.value.__context__) is MeshError
