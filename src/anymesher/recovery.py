@@ -194,14 +194,8 @@ def _prefer_analytic_trim_recipe(geometry, first, recipes):
     owner's revision-bound material charts and pass unchanged admission gates.
     Explicit native/mapped requests, spatial controls and strict requests retain
     their route. Historical circular cylinder patches retain their route too.
-    An executable quad-first request (one that carries quad_options) is
-    attempted first; the native recipe is then its first fallback and never
-    replaces the requested method. A bare ``strategy='quad_first'`` without
-    quad_options is not executable by the hybrid generator and keeps the
-    native-first order.
     """
-    route = _route_name(first)
-    if (route not in {'auto','quad_first'}
+    if (_route_name(first) not in {'auto','quad_first'}
             or first.get('order','linear')!='linear'):
         return recipes
     import anygeometry as owner
@@ -242,9 +236,6 @@ def _prefer_analytic_trim_recipe(geometry, first, recipes):
                       StructuredMeshingOptions.create(first.get('structured_options')))
     native['native_options']=replace(options,point_placement='frontal_delaunay',
                                      metric_mode='isotropic_spatial')
-    if route == 'quad_first' and first.get('quad_options') is not None:
-        return (recipes[0], ('native', native),
-                *(item for item in recipes[1:] if item[0] != 'native'))
     return (('native',native),*(item for item in recipes if item[0]!='native'))
 
 
@@ -373,13 +364,6 @@ def generate_automatic_mesh_result(
         recipes = original_recipes[:1]
     else:
         recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
-    # The analytic hint moved an executable quad-first request ahead of the native
-    # recipe. That attempt must never do worse than the native-first order did:
-    # if it raises a non-recoverable MeshError, it is recorded as rejected and the
-    # native recipe runs next, exactly as before the reorder.
-    quad_first_ahead = (not policy.strict_method and recipes is not original_recipes
-                        and len(recipes) > 1 and recipes[0][0] == 'quad_first'
-                        and recipes[1][0] == 'native')
     native_hint = (not policy.strict_method and curvilinear_recovery_selection is None
                    and recipes[0][0] == "native" and original_recipes[0][0] == "auto")
     if curvilinear_recovery_selection is not None:
@@ -389,6 +373,48 @@ def generate_automatic_mesh_result(
                         if method == 'native' else (method, recipe)
                         for method, recipe in recipes)
     attempts: list[Mapping[str, object]] = []
+    # Speculative explicit quad-first attempt (owner decision R1, 2026-11-29). When the
+    # analytic-trim hint put an executable quad-first request (quad_options given)
+    # behind its native recipe, that request is attempted once first. On success it is
+    # the result. Otherwise the recipe list and bookkeeping below run exactly as before,
+    # and the list's own quad-first step replays the memoized outcome instead of
+    # generating again; only the published attempts gain one leading entry.
+    leading: list[Mapping[str, object]] = []
+    speculative_recipe = next(
+        (recipe for method, recipe in recipes if method == "quad_first"), None)
+    if not (not policy.strict_method and recipes is not original_recipes
+            and recipes[0][0] == "native" and original_recipes[0][0] == "quad_first"
+            and first.get("quad_options") is not None
+            and speculative_recipe is original_recipes[0][1]):
+        speculative_recipe = None
+    speculative_error: MeshError | None = None
+    if speculative_recipe is not None:
+        check_budget("automatic meshing: quad_first")
+        speculative_recipe["cancellation_check"] = (original_callback
+            if deadline is None and (original_callback is None or passive_signal)
+            else check_budget)
+        try:
+            result = generate_hybrid_mesh_result(clone_prepared_geometry(geometry), **speculative_recipe)
+            check_budget("automatic meshing candidate complete", invoke_callback=False)
+        except MeshError as error:
+            if error is callback_error or isinstance(error, (MeshRecoveryIncomplete, _StageCancelled)):
+                raise
+            speculative_error = error
+            leading.append({
+                "method": "quad_first",
+                "status": "rejected",
+                "speculative": True,
+                "error_type": type(error).__name__,
+                "reason": str(error),
+                "problem_element_ids": [],
+            })
+        else:
+            attempts.append({"method": "quad_first", "status": "selected"})
+            selected = AutomaticMeshResult(result, "quad_first", "ready", tuple(attempts))
+            result.mesh.hybrid_diagnostics["automation"] = selected.to_dict()
+            _record_curvilinear_recovery(result, curvilinear_recovery_selection, "quad_first",
+                                         speculative_recipe)
+            return selected
     first_recoverable: Exception | None = None
     admission_error: S3QualityError | None = None
     inspectable_result: HybridMeshResult | None = None
@@ -412,6 +438,9 @@ def generate_automatic_mesh_result(
             if deadline is None and (original_callback is None or passive_signal)
             else check_budget)
         try:
+            if speculative_error is not None and recipe is speculative_recipe:
+                # Same recipe on the same input: replay the speculative outcome.
+                raise speculative_error
             result = generate_hybrid_mesh_result(clone_prepared_geometry(geometry), **recipe)
             # Check elapsed time/passive state after work without executing
             # arbitrary caller code after the engine's final proof frontier.
@@ -423,13 +452,8 @@ def generate_automatic_mesh_result(
                 method == "mapped"
                 and str(error).startswith("explicit mapped strategy")
             )
-            reordered_quad_rejection = (
-                quad_first_ahead and method == "quad_first" and recipe is recipes[0][1]
-                and not isinstance(error, (MeshRecoveryIncomplete, _StageCancelled))
-            )
             if policy.strict_method or (
                 not isinstance(error, _RECOVERABLE) and not mapped_rejection
-                and not reordered_quad_rejection
             ):
                 raise
             if first_recoverable is None:
@@ -477,7 +501,7 @@ def generate_automatic_mesh_result(
                 first_recoverable = MeshError(reason)
             continue
         attempts.append({"method": method, "status": "selected"})
-        selected = AutomaticMeshResult(result, method, "ready", tuple(attempts))
+        selected = AutomaticMeshResult(result, method, "ready", tuple(leading + attempts))
         result.mesh.hybrid_diagnostics["automation"] = selected.to_dict()
         _record_curvilinear_recovery(result, curvilinear_recovery_selection, method, recipe)
         return selected
@@ -521,7 +545,7 @@ def generate_automatic_mesh_result(
                 ),
             })
             selected = AutomaticMeshResult(
-                candidate, method, "inspection_only", tuple(attempts)
+                candidate, method, "inspection_only", tuple(leading + attempts)
             )
             candidate.mesh.hybrid_diagnostics["automation"] = selected.to_dict()
             return selected
