@@ -352,26 +352,56 @@ def test_inspection_record_uses_the_base_first_attempts_problem_elements(monkeyp
     assert 1 in result.attempts[-1]["problem_element_ids"]
 
 
-def test_one_shot_iterable_inputs_reach_the_fallback_after_a_failed_speculative_attempt(monkeypatch):
-    """Codex r7 #1 (contract C1): one-shot iterables are turned into tuples once, before any attempt,
-    so a failed speculative quad-first attempt cannot use up the input the native fallback needs."""
+def test_consumable_request_values_keep_the_base_order_untouched(monkeypatch):
+    """D1 (Codex r7 #1, r8 #2/#3): a request carrying a value that iteration can use up (an iterator,
+    or an iterable that is not a plain container) is not speculated; the b16ac98 order runs with the
+    caller's objects unchanged (no eager conversion)."""
     import anymesher.recovery as recovery
-    from anymesher.errors import MeshError
     generate = recovery.generate_hybrid_mesh_result
+    stream = iter([1])
     seen = []
 
     def fake(geometry, **options):
-        edges = options.get("beam_edges")
         seen.append(("quad_first" if options.get("quad_options") is not None else options.get("strategy"),
-                     type(edges).__name__, list(edges)))
-        if options.get("quad_options") is not None:
-            raise MeshError("quad-first requires at least one selected face")
+                     options.get("beam_edges") is stream))
         return generate(_plate(), **{**options, "beam_edges": ()})
 
     monkeypatch.setattr(recovery, "generate_hybrid_mesh_result", fake)
-    result = _auto(_plate_with_arc_edge(), beam_edges=iter([1]))
-    assert result.status == "ready" and result.selected_method == "native"
-    assert seen == [("quad_first", "tuple", [1]), ("native", "tuple", [1])]
+    result = _auto(_plate_with_arc_edge(), beam_edges=stream)
+    assert seen == [("native", True)]
+    assert result.selected_method == "native"
+    assert not any(a.get("speculative") for a in result.attempts)
+
+
+def test_plain_request_values_are_speculated():
+    from anymesher.recovery import _plain_request_value
+    import numpy as np
+    for value in (None, 1, 2.5, True, "x", b"x", (1, 2), [1], range(3), frozenset({1}), {"a": 1},
+                  np.arange(3), QuadMeshingOptions(), MeshAutomationOptions(), print):
+        assert _plain_request_value(value), value
+
+    class Stream:
+        def __iter__(self):
+            return iter([1])
+
+    for value in (iter([1]), (x for x in (1,)), Stream(), {1, 2}.__iter__()):
+        assert not _plain_request_value(value), value
+
+
+def test_any_exception_from_the_speculative_attempt_is_memoized_and_replayed(monkeypatch):
+    """D1 (Codex r8 #1): a non-MeshError from the speculative attempt does not stop the job before the
+    b16ac98 order runs; native succeeds as on b16ac98. If the base order reaches quad-first, the same
+    exception object is replayed (b16ac98 raised it from that step)."""
+    overflow = OverflowError("quad-only control out of range")
+    calls = _scripted(monkeypatch, {"quad_first": overflow})
+    result = _auto(_plate_with_arc_edge())
+    assert calls == ["quad_first", "native"] and result.selected_method == "native"
+    assert [(a["method"], a["status"], a.get("error_type")) for a in result.attempts][0] == (
+        "quad_first", "rejected", "OverflowError")
+    calls = _scripted(monkeypatch, {"quad_first": overflow, "native": S3QualityError("native refused")})
+    with pytest.raises(OverflowError) as caught:
+        _auto(_plate_with_arc_edge())
+    assert caught.value is overflow and calls == ["quad_first", "native"]
 
 
 def test_invalid_quad_options_are_not_speculated(monkeypatch):

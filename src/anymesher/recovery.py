@@ -172,6 +172,25 @@ def _attempt_options(
     return tuple(routes[:3])
 
 
+_PLAIN_CONTAINERS = (str, bytes, tuple, list, range, frozenset, Mapping)
+
+
+def _plain_request_value(value: Any) -> bool:
+    """Whether reading a request value can not use it up (contract D1).
+
+    Non-iterable values (None, numbers, enums, options objects, callables, signals)
+    and the plain containers above or numpy arrays qualify. An iterator, or any other
+    iterable, could be consumed by the speculative attempt; such a request keeps the
+    previous recipe order exactly.
+    """
+    if isinstance(value, Iterator):
+        return False
+    if not hasattr(type(value), "__iter__"):
+        return True
+    import numpy as np
+    return isinstance(value, (_PLAIN_CONTAINERS, np.ndarray))
+
+
 def _speculates_explicit_quad_first(policy, first, original_recipes, recipes) -> bool:
     """Whether an explicit quad-first request is attempted once before the recipe list (R1/C1).
 
@@ -182,7 +201,8 @@ def _speculates_explicit_quad_first(policy, first, original_recipes, recipes) ->
     if (policy.strict_method or recipes is original_recipes or len(recipes) < 2
             or recipes[0][0] != "native" or original_recipes[0][0] != "quad_first"
             or first.get("quad_options") is None
-            or not any(recipe is original_recipes[0][1] for _method, recipe in recipes)):
+            or not any(recipe is original_recipes[0][1] for _method, recipe in recipes)
+            or not all(_plain_request_value(value) for value in first.values())):
         return False
     from .quad.options import QuadMeshingOptions
     try:
@@ -385,14 +405,6 @@ def generate_automatic_mesh_result(
     else:
         recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
     speculate = _speculates_explicit_quad_first(policy, first, original_recipes, recipes)
-    if speculate and any(isinstance(value, Iterator) for value in first.values()):
-        # Contract C1: one-shot inputs are read once, before any attempt, so a failed
-        # speculative attempt cannot use up what the fallback recipes need.
-        first = {key: (tuple(value) if isinstance(value, Iterator) else value)
-                 for key, value in first.items()}
-        original_recipes = _attempt_options(first, fallback_structured_options)
-        recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
-        speculate = _speculates_explicit_quad_first(policy, first, original_recipes, recipes)
     native_hint = (not policy.strict_method and curvilinear_recovery_selection is None
                    and recipes[0][0] == "native" and original_recipes[0][0] == "auto")
     if curvilinear_recovery_selection is not None:
@@ -410,7 +422,7 @@ def generate_automatic_mesh_result(
     # generating again; only the published attempts gain one leading entry.
     leading: list[Mapping[str, object]] = []
     speculative_recipe = original_recipes[0][1] if speculate else None
-    speculative_error: MeshError | None = None
+    speculative_error: Exception | None = None
     if speculative_recipe is not None:
         check_budget("automatic meshing: quad_first")
         speculative_recipe["cancellation_check"] = (original_callback
@@ -419,7 +431,7 @@ def generate_automatic_mesh_result(
         try:
             result = generate_hybrid_mesh_result(clone_prepared_geometry(geometry), **speculative_recipe)
             check_budget("automatic meshing candidate complete", invoke_callback=False)
-        except MeshError as error:
+        except Exception as error:  # noqa: BLE001 - memoized and replayed where the recipe list reaches it
             if error is callback_error or isinstance(error, (MeshRecoveryIncomplete, _StageCancelled)):
                 raise
             speculative_error = error

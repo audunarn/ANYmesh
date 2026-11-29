@@ -11,10 +11,13 @@
   one leading entry marked `"speculative": true`, and (c) time and cancellation belong to the explicit
   request that runs first: a cancel during it cancels the job and its time counts against `max_seconds`.
   After a failed speculative attempt the previous recipe list and bookkeeping run unchanged, and their own
-  quad-first step replays the remembered outcome instead of meshing again. One-shot iterable inputs are
-  read into tuples once before any attempt when the speculative attempt runs. A bare
-  `strategy="quad_first"` without quad_options, invalid quad_options and strict requests keep the previous
-  order.
+  quad-first step replays the remembered outcome (any exception, by identity) instead of meshing again.
+  The speculative attempt runs only for plain request values that reading cannot use up (None, numbers,
+  str/bytes, enums, mappings, options objects, tuple, list, range, frozenset, numpy arrays; contract D1);
+  any other value, a bare `strategy="quad_first"` without quad_options, invalid quad_options and strict
+  requests keep the previous order exactly. Scope: "identical to the previous order" covers plain-type
+  inputs; contrived inputs (custom iterables, overflowing numbers, shared iterators, raising streams,
+  hooks) are out of scope.
 - Native frontal refinement refuses a proposed point that would join a vertex closer than 1e-3 of the
   local metric target (checked on the proposed cavity before commit, rolled back on refusal, counted in
   `report["near_duplicate_rejections"]` only when it fires). On a 0.319 m x 19 m strip meshed on a
