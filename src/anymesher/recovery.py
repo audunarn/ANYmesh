@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from math import isfinite
 from time import monotonic
+from collections.abc import Iterator
 from typing import Any, Mapping
 
 from anygeometry import GeometryModel, clone_prepared_geometry
@@ -169,6 +170,25 @@ def _attempt_options(
             options.pop("quad_t3_minimum_angle", None)
             options.pop("quad_t3_angle_action", None)
     return tuple(routes[:3])
+
+
+def _speculates_explicit_quad_first(policy, first, original_recipes, recipes) -> bool:
+    """Whether an explicit quad-first request is attempted once before the recipe list (R1/C1).
+
+    Only when the analytic-trim hint put an executable quad-first request (quad_options
+    given and valid) behind its native recipe, and the request is not strict. The
+    recipe list itself is never changed.
+    """
+    if (policy.strict_method or recipes is original_recipes or len(recipes) < 2
+            or recipes[0][0] != "native" or original_recipes[0][0] != "quad_first"
+            or first.get("quad_options") is None
+            or not any(recipe is original_recipes[0][1] for _method, recipe in recipes)):
+        return False
+    from .quad.options import QuadMeshingOptions
+    try:
+        return QuadMeshingOptions.coerce(first["quad_options"]) is not None
+    except Exception:  # invalid options keep the b16ac98 order, which clears them for native
+        return False
 
 
 def _straight_sided_coons_faces(geometry, selected):
@@ -364,6 +384,15 @@ def generate_automatic_mesh_result(
         recipes = original_recipes[:1]
     else:
         recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
+    speculate = _speculates_explicit_quad_first(policy, first, original_recipes, recipes)
+    if speculate and any(isinstance(value, Iterator) for value in first.values()):
+        # Contract C1: one-shot inputs are read once, before any attempt, so a failed
+        # speculative attempt cannot use up what the fallback recipes need.
+        first = {key: (tuple(value) if isinstance(value, Iterator) else value)
+                 for key, value in first.items()}
+        original_recipes = _attempt_options(first, fallback_structured_options)
+        recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
+        speculate = _speculates_explicit_quad_first(policy, first, original_recipes, recipes)
     native_hint = (not policy.strict_method and curvilinear_recovery_selection is None
                    and recipes[0][0] == "native" and original_recipes[0][0] == "auto")
     if curvilinear_recovery_selection is not None:
@@ -380,13 +409,7 @@ def generate_automatic_mesh_result(
     # and the list's own quad-first step replays the memoized outcome instead of
     # generating again; only the published attempts gain one leading entry.
     leading: list[Mapping[str, object]] = []
-    speculative_recipe = next(
-        (recipe for method, recipe in recipes if method == "quad_first"), None)
-    if not (not policy.strict_method and recipes is not original_recipes
-            and recipes[0][0] == "native" and original_recipes[0][0] == "quad_first"
-            and first.get("quad_options") is not None
-            and speculative_recipe is original_recipes[0][1]):
-        speculative_recipe = None
+    speculative_recipe = original_recipes[0][1] if speculate else None
     speculative_error: MeshError | None = None
     if speculative_recipe is not None:
         check_budget("automatic meshing: quad_first")

@@ -350,3 +350,38 @@ def test_inspection_record_uses_the_base_first_attempts_problem_elements(monkeyp
     result = _auto(_plate_with_arc_edge())
     assert result.status == "inspection_only"
     assert 1 in result.attempts[-1]["problem_element_ids"]
+
+
+def test_one_shot_iterable_inputs_reach_the_fallback_after_a_failed_speculative_attempt(monkeypatch):
+    """Codex r7 #1 (contract C1): one-shot iterables are turned into tuples once, before any attempt,
+    so a failed speculative quad-first attempt cannot use up the input the native fallback needs."""
+    import anymesher.recovery as recovery
+    from anymesher.errors import MeshError
+    generate = recovery.generate_hybrid_mesh_result
+    seen = []
+
+    def fake(geometry, **options):
+        edges = options.get("beam_edges")
+        seen.append(("quad_first" if options.get("quad_options") is not None else options.get("strategy"),
+                     type(edges).__name__, list(edges)))
+        if options.get("quad_options") is not None:
+            raise MeshError("quad-first requires at least one selected face")
+        return generate(_plate(), **{**options, "beam_edges": ()})
+
+    monkeypatch.setattr(recovery, "generate_hybrid_mesh_result", fake)
+    result = _auto(_plate_with_arc_edge(), beam_edges=iter([1]))
+    assert result.status == "ready" and result.selected_method == "native"
+    assert seen == [("quad_first", "tuple", [1]), ("native", "tuple", [1])]
+
+
+def test_invalid_quad_options_are_not_speculated(monkeypatch):
+    """Codex r7 #4 (contract C1): speculate only when quad_options validates cleanly; otherwise the
+    b16ac98 order runs unchanged (native first, which clears quad_options)."""
+    from anymesher.quad.options import QuadMeshingOptions as Options
+    raw = dict(Options().to_dict(), seed_mode=[])
+    with pytest.raises(Exception):
+        Options.coerce(raw)
+    calls = _scripted(monkeypatch, {})
+    result = _auto(_plate_with_arc_edge(), quad_options=raw)
+    assert calls[0] == "native" and result.selected_method == "native"
+    assert not any(a.get("speculative") for a in result.attempts)
