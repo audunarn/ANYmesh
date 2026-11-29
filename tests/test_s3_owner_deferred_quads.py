@@ -539,3 +539,91 @@ def test_caller_mesh_changed_during_repair_is_a_typed_refusal(monkeypatch, fault
     monkeypatch.setattr(production, 'repair_s3_admission', repair)
     with pytest.raises(production.S3OwnerAuthorityError, match='inputs changed during preparation'):
         production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+# --- Codex round 4: defence in depth (contract P1b: caller hooks are not
+# defended; these specific channels are closed anyway).
+
+def test_metaclass_hook_is_not_run_by_the_gate():
+    geometry, mesh = _without_node_one()
+    calls = []
+
+    class RestoringMeta(type):
+        def __hash__(cls):
+            calls.append('hash')
+            mesh.nodes[1] = np.array((0., 0., 0.))
+            return type.__hash__(cls)
+
+        def __eq__(cls, other):
+            calls.append('eq')
+            return type.__eq__(cls, other)
+
+    class Payload(metaclass=RestoringMeta):
+        pass
+
+    mesh.hybrid_diagnostics = {'payload': Payload()}
+    with pytest.raises(production.S3OwnerAuthorityError,
+                       match='shell element 10 has incomplete owner-normal geometry'):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
+    assert calls == []
+
+
+def test_face_subclass_attributes_are_not_read_before_its_type_is_checked():
+    from anygeometry.entities import Face
+    geometry, mesh, quad_face, tri_face = mixed(quad_owner=False)
+    original = geometry.faces[tri_face]
+    reads = []
+
+    class FaceWithReadHook(Face):
+        def __getattribute__(self, name):
+            if name == 'holes':
+                reads.append(name)
+                if len(reads) == 3:
+                    geometry.add_sheet((quad_face,))
+            return super().__getattribute__(name)
+
+    geometry._faces[tri_face] = FaceWithReadHook(
+        id=original.id, loop=original.loop, corners=original.corners,
+        metadata=original.metadata, holes=original.holes,
+        surface=original.surface, parameterization=original.parameterization)
+    reads.clear()  # the constructor's own reads
+    assert not production._deferred_quad_authority_supported(
+        geometry, mesh, production.DEFAULT_S3_REPAIR_POLICY,
+        production.DEFAULT_S3_QUALITY_POLICY, production.S3_TARGET_QUALITY_POLICY)
+    assert reads == []
+
+
+def test_snapshot_is_taken_before_any_evaluation():
+    import warnings
+    geometry, mesh = _without_node_one()
+    mesh.nodes[5] = mesh.nodes[5].astype(complex)
+
+    def showwarning(message, category, *args, **kwargs):
+        if category.__name__ == 'ComplexWarning':
+            mesh.nodes[1] = np.array((0., 0., 0.))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('always')
+        warnings.showwarning = showwarning
+        with pytest.raises(production.S3OwnerAuthorityError):
+            production.prepare_qualified_s3_mesh(mesh, geometry)
+
+
+def test_face_use_orientation_change_during_repair_is_refused(monkeypatch):
+    from dataclasses import replace
+    geometry, mesh, quad_face, _ = mixed()
+    geometry.add_sheet((quad_face,), orientations=(Orientation.REVERSED,))
+    reverse_id = next(i for i, use in geometry.face_uses.items()
+                      if use.orientation == Orientation.REVERSED)
+    expected = _original_pass_one_error(geometry, mesh)
+    assert 'conflicting' in str(expected)
+    original = production.repair_s3_admission
+
+    def repair(*args, **kwargs):
+        geometry._face_uses[reverse_id] = replace(
+            geometry.face_uses[reverse_id], orientation=Orientation.FORWARD)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(production, 'repair_s3_admission', repair)
+    with pytest.raises(production.S3OwnerAuthorityError):
+        production.prepare_qualified_s3_mesh(mesh, geometry)
