@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Automatic recovery: an explicit quad-first request is now attempted first when the analytic-trim hint
+  would have put the native frontal recipe in front of it (ANYfem GUI tripod, 2026-11-28: the GUI's
+  quad_first request with method recovery on failed after ~975 s on a native frontal mesh, while the same
+  request without recovery meshed). The recipe list is unchanged; the request (quad_options given and
+  valid, not strict) runs once before it. Contract (owner decision C1): outcomes are identical to the
+  previous order except (a) a successful speculative attempt is the result, (b) the attempts list gains
+  one leading entry marked `"speculative": true`, and (c) time and cancellation belong to the explicit
+  request that runs first: a cancel during it cancels the job and its time counts against `max_seconds`.
+  After a failed speculative attempt the previous recipe list and bookkeeping run unchanged, and their own
+  quad-first step replays the remembered outcome (any exception, by identity) instead of meshing again.
+  The speculative attempt runs only for plain request values that reading cannot use up (None, numbers,
+  str/bytes, enums, mappings, options objects, tuple, list, range, frozenset, numpy arrays; contract D1);
+  any other value, a bare `strategy="quad_first"` without quad_options, invalid quad_options and strict
+  requests keep the previous order exactly. Scope: "identical to the previous order" covers plain-type
+  inputs; contrived inputs (custom iterables, overflowing numbers, shared iterators, raising streams,
+  hooks) are out of scope.
+- Native frontal refinement refuses a proposed point that would join a vertex closer than 1e-3 of the
+  local metric target (checked on the proposed cavity before commit, rolled back on refusal, counted in
+  `report["near_duplicate_rejections"]` only when it fires). On a 0.319 m x 19 m strip meshed on a
+  unit-square chart, refinement had inserted points 1e-7 m apart and published zero-area triangles.
+  Results where the guard does not fire are unchanged; an invalid budget-limited frontal mesh is still a
+  plain `MeshValidityError`.
+
 - CI: the full-profile pytest legs run the whole suite (no `--maxfail=1`, `--continue-on-collection-errors`) and list failed test ids per leg
   (`tools/ci_failed_ids.py`, job summary and artifact), so a red leg can be compared with `main` by test id.
 - CI: the S0 frozen-source baseline step is reported but no longer stops the test legs. A failed S0
