@@ -197,3 +197,221 @@ def test_coons_recovery_propagates_callback_resolution_error(monkeypatch):
         generate_automatic_mesh_result(_nonextruded_coons(), strategy="auto", target_size=.5,
                                        cancellation_check=callback)
     assert raised.value is failure and attempts == ["auto"]
+
+
+# --- Speculative explicit quad-first attempt (GUI tripod regression, owner decision R1, 2026-11-29) ---
+# An executable quad-first request (quad_options given) that the analytic-trim hint would have put behind
+# the native recipe is attempted once first. If it fails, the b16ac98 recipe order and bookkeeping run
+# unchanged, reusing the memoized quad-first outcome; only the attempts list gains one leading entry.
+
+
+from anymesher.s3_quality import S3QualityError  # noqa: E402
+
+
+def _plate_with_arc_edge() -> GeometryModel:
+    from math import pi
+    from anygeometry import EllipticArc
+    geometry = _plate()
+    start, end = geometry.add_points(((4.0, 0.0, 0.0), (3.0, 1.0, 0.0)))
+    geometry.add_curve(start, end, EllipticArc((3.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.0, pi / 2))
+    return geometry
+
+
+def _scripted(monkeypatch, outcomes):
+    """Replace the hybrid generator: outcomes maps a route ('quad_first', 'native', 'auto', 'inspection')
+    to an exception to raise; routes not listed run the real generator on the plain plate."""
+    import anymesher.recovery as recovery
+    generate = recovery.generate_hybrid_mesh_result
+    calls = []
+
+    def fake(geometry, **options):
+        route = ("inspection" if options.get("qualified_s3") is False else
+                 "quad_first" if options.get("quad_options") is not None else str(options.get("strategy")))
+        calls.append(route)
+        outcome = outcomes.get(route)
+        if outcome is not None:
+            raise outcome
+        return generate(_plate(), **options)
+
+    monkeypatch.setattr(recovery, "generate_hybrid_mesh_result", fake)
+    return calls
+
+
+def _auto(geometry, **changes):
+    return generate_automatic_mesh_result(geometry, **{
+        "automation": MeshAutomationOptions(), "strategy": "auto", "quad_options": QuadMeshingOptions(),
+        "target_size": 0.25, "order": "linear", "native_backend": "python", **changes})
+
+
+def test_hint_order_is_unchanged_and_explicit_quad_first_is_tried_first(monkeypatch):
+    from anymesher.recovery import _attempt_options, _prefer_analytic_trim_recipe
+    geometry = _plate_with_arc_edge()
+    request = {'strategy': 'auto', 'quad_options': QuadMeshingOptions(), 'order': 'linear'}
+    # The recipe list itself is the b16ac98 one (native first) ...
+    assert [m for m, _ in _prefer_analytic_trim_recipe(geometry, request, _attempt_options(request, None))] \
+        == ['native', 'quad_first', 'auto']
+    # ... but the explicit request runs first and, when it succeeds, is the result.
+    calls = _scripted(monkeypatch, {})
+    result = _auto(geometry)
+    assert calls == ["quad_first"]
+    assert result.status == "ready" and result.selected_method == "quad_first"
+    assert [(a["method"], a["status"]) for a in result.attempts] == [("quad_first", "selected")]
+
+
+def test_bare_quad_first_strategy_is_not_speculated(monkeypatch):
+    """Codex r4: a bare strategy='quad_first' without quad_options is not executable; base order only."""
+    calls = _scripted(monkeypatch, {})
+    result = _auto(_plate_with_arc_edge(), strategy="quad_first", quad_options=None)
+    assert calls[0] == "native" and result.selected_method == "native"
+
+
+def test_failed_speculative_quad_first_then_native_success_matches_base(monkeypatch):
+    """Codex r5 cases: a plain MeshError of the speculative attempt leads to the base order."""
+    from anymesher.errors import MeshError
+    calls = _scripted(monkeypatch, {"quad_first": MeshError("plain quad refusal")})
+    result = _auto(_plate_with_arc_edge())
+    assert calls == ["quad_first", "native"]
+    assert result.status == "ready" and result.selected_method == "native"
+    assert [(a["method"], a["status"], a.get("speculative")) for a in result.attempts] == [
+        ("quad_first", "rejected", True), ("native", "selected", None)]
+
+
+def test_base_order_replays_the_memoized_quad_first_outcome(monkeypatch):
+    """Native refused (recoverable); the base order then reaches quad-first, which replays the memoized
+    plain error without generating again and stops recovery exactly as on b16ac98."""
+    from anymesher.errors import MeshError
+    plain = MeshError("plain quad refusal")
+    calls = _scripted(monkeypatch, {"quad_first": plain, "native": S3QualityError("native refused")})
+    with pytest.raises(MeshError) as caught:
+        _auto(_plate_with_arc_edge(), automation=MeshAutomationOptions(allow_inspection=False))
+    assert caught.value is plain
+    assert calls == ["quad_first", "native"]
+
+
+def test_speculative_attempt_still_raises_when_strict_cancelled_or_out_of_time(monkeypatch):
+    from anymesher.errors import MeshError
+    from anymesher.recovery import MeshRecoveryIncomplete
+    plain = MeshError("plain quad refusal")
+    calls = _scripted(monkeypatch, {"quad_first": plain})
+    with pytest.raises(MeshError) as caught:
+        _auto(_plate_with_arc_edge(), automation=MeshAutomationOptions(strict_method=True))
+    assert caught.value is plain and calls == ["quad_first"]
+    expired = MeshRecoveryIncomplete("automatic meshing time budget expired during test")
+    calls = _scripted(monkeypatch, {"quad_first": expired})
+    with pytest.raises(MeshRecoveryIncomplete) as caught:
+        _auto(_plate_with_arc_edge())
+    assert caught.value is expired and calls == ["quad_first"]
+    sentinel = MeshError("callback refusal")
+
+    def callback(phase):
+        if phase == "automatic meshing: quad_first":
+            raise sentinel
+
+    calls = _scripted(monkeypatch, {})
+    with pytest.raises(MeshError) as caught:
+        _auto(_plate_with_arc_edge(), cancellation_check=callback)
+    assert caught.value is sentinel and calls == []
+
+
+def test_all_routes_failing_inspects_the_base_preferred_recipe(monkeypatch):
+    """Codex r6 #1: quad-first capability missing, native and auto refused at admission. As on b16ac98,
+    inspection regenerates the base-order first recipe (native) and the result is inspection_only;
+    without inspection the base-order first recoverable error (native's) is raised."""
+    from anymesher.quad.public_integration import QuadCapabilityMissing
+    native_refusal = S3QualityError("native admission refusal")
+    outcomes = {"quad_first": QuadCapabilityMissing("worker unavailable"), "native": native_refusal,
+                "auto": S3QualityError("auto admission refusal")}
+    calls = _scripted(monkeypatch, outcomes)
+    result = _auto(_plate_with_arc_edge())
+    assert result.status == "inspection_only" and result.selected_method == "native"
+    assert calls == ["quad_first", "native", "auto", "inspection"]  # quad-first is not generated twice
+    assert [(a["method"], a["status"]) for a in result.attempts] == [
+        ("quad_first", "rejected"), ("native", "rejected"), ("quad_first", "rejected"),
+        ("auto", "rejected"), ("native", "inspection_only")]
+    _scripted(monkeypatch, outcomes)
+    with pytest.raises(S3QualityError) as caught:
+        _auto(_plate_with_arc_edge(), automation=MeshAutomationOptions(allow_inspection=False))
+    assert caught.value is native_refusal
+
+
+def test_inspection_record_uses_the_base_first_attempts_problem_elements(monkeypatch):
+    """Codex r6 #2: problem element ids in the inspection record come from the base order's first attempt."""
+    from types import SimpleNamespace
+    from anymesher.errors import MeshError
+    native_refusal = S3QualityError("native admission refusal")
+    native_refusal.admission = SimpleNamespace(elements=[SimpleNamespace(element_id=1, admitted=False)])
+    _scripted(monkeypatch, {"quad_first": MeshError("plain quad refusal"), "native": native_refusal,
+                            "auto": S3QualityError("auto admission refusal")})
+    # base order: native (S3, recoverable) then the memoized plain quad error stops recovery; so use a
+    # recoverable quad refusal here to reach inspection.
+    from anymesher.quad.public_integration import QuadCapabilityMissing
+    _scripted(monkeypatch, {"quad_first": QuadCapabilityMissing("worker unavailable"), "native": native_refusal,
+                            "auto": S3QualityError("auto admission refusal")})
+    result = _auto(_plate_with_arc_edge())
+    assert result.status == "inspection_only"
+    assert 1 in result.attempts[-1]["problem_element_ids"]
+
+
+def test_consumable_request_values_keep_the_base_order_untouched(monkeypatch):
+    """D1 (Codex r7 #1, r8 #2/#3): a request carrying a value that iteration can use up (an iterator,
+    or an iterable that is not a plain container) is not speculated; the b16ac98 order runs with the
+    caller's objects unchanged (no eager conversion)."""
+    import anymesher.recovery as recovery
+    generate = recovery.generate_hybrid_mesh_result
+    stream = iter([1])
+    seen = []
+
+    def fake(geometry, **options):
+        seen.append(("quad_first" if options.get("quad_options") is not None else options.get("strategy"),
+                     options.get("beam_edges") is stream))
+        return generate(_plate(), **{**options, "beam_edges": ()})
+
+    monkeypatch.setattr(recovery, "generate_hybrid_mesh_result", fake)
+    result = _auto(_plate_with_arc_edge(), beam_edges=stream)
+    assert seen == [("native", True)]
+    assert result.selected_method == "native"
+    assert not any(a.get("speculative") for a in result.attempts)
+
+
+def test_plain_request_values_are_speculated():
+    from anymesher.recovery import _plain_request_value
+    import numpy as np
+    for value in (None, 1, 2.5, True, "x", b"x", (1, 2), [1], range(3), frozenset({1}), {"a": 1},
+                  np.arange(3), QuadMeshingOptions(), MeshAutomationOptions(), print):
+        assert _plain_request_value(value), value
+
+    class Stream:
+        def __iter__(self):
+            return iter([1])
+
+    for value in (iter([1]), (x for x in (1,)), Stream(), {1, 2}.__iter__()):
+        assert not _plain_request_value(value), value
+
+
+def test_any_exception_from_the_speculative_attempt_is_memoized_and_replayed(monkeypatch):
+    """D1 (Codex r8 #1): a non-MeshError from the speculative attempt does not stop the job before the
+    b16ac98 order runs; native succeeds as on b16ac98. If the base order reaches quad-first, the same
+    exception object is replayed (b16ac98 raised it from that step)."""
+    overflow = OverflowError("quad-only control out of range")
+    calls = _scripted(monkeypatch, {"quad_first": overflow})
+    result = _auto(_plate_with_arc_edge())
+    assert calls == ["quad_first", "native"] and result.selected_method == "native"
+    assert [(a["method"], a["status"], a.get("error_type")) for a in result.attempts][0] == (
+        "quad_first", "rejected", "OverflowError")
+    calls = _scripted(monkeypatch, {"quad_first": overflow, "native": S3QualityError("native refused")})
+    with pytest.raises(OverflowError) as caught:
+        _auto(_plate_with_arc_edge())
+    assert caught.value is overflow and calls == ["quad_first", "native"]
+
+
+def test_invalid_quad_options_are_not_speculated(monkeypatch):
+    """Codex r7 #4 (contract C1): speculate only when quad_options validates cleanly; otherwise the
+    b16ac98 order runs unchanged (native first, which clears quad_options)."""
+    from anymesher.quad.options import QuadMeshingOptions as Options
+    raw = dict(Options().to_dict(), seed_mode=[])
+    with pytest.raises(Exception):
+        Options.coerce(raw)
+    calls = _scripted(monkeypatch, {})
+    result = _auto(_plate_with_arc_edge(), quad_options=raw)
+    assert calls[0] == "native" and result.selected_method == "native"
+    assert not any(a.get("speculative") for a in result.attempts)

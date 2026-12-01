@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from math import isfinite
 from time import monotonic
+from collections.abc import Iterator
 from typing import Any, Mapping
 
 from anygeometry import GeometryModel, clone_prepared_geometry
@@ -26,6 +27,7 @@ from .quad.front import FrontNoCandidate, FrontRejected
 from .quad.public_integration import QuadCapabilityMissing, QuadPublicUnsupported
 from .s3_quality import S3QualityError
 from .s3_repair import S3RepairError
+from ._stage_cancellation import _StageCancelled
 
 
 try:
@@ -168,6 +170,45 @@ def _attempt_options(
             options.pop("quad_t3_minimum_angle", None)
             options.pop("quad_t3_angle_action", None)
     return tuple(routes[:3])
+
+
+_PLAIN_CONTAINERS = (str, bytes, tuple, list, range, frozenset, Mapping)
+
+
+def _plain_request_value(value: Any) -> bool:
+    """Whether reading a request value can not use it up (contract D1).
+
+    Non-iterable values (None, numbers, enums, options objects, callables, signals)
+    and the plain containers above or numpy arrays qualify. An iterator, or any other
+    iterable, could be consumed by the speculative attempt; such a request keeps the
+    previous recipe order exactly.
+    """
+    if isinstance(value, Iterator):
+        return False
+    if not hasattr(type(value), "__iter__"):
+        return True
+    import numpy as np
+    return isinstance(value, (_PLAIN_CONTAINERS, np.ndarray))
+
+
+def _speculates_explicit_quad_first(policy, first, original_recipes, recipes) -> bool:
+    """Whether an explicit quad-first request is attempted once before the recipe list (R1/C1).
+
+    Only when the analytic-trim hint put an executable quad-first request (quad_options
+    given and valid) behind its native recipe, and the request is not strict. The
+    recipe list itself is never changed.
+    """
+    if (policy.strict_method or recipes is original_recipes or len(recipes) < 2
+            or recipes[0][0] != "native" or original_recipes[0][0] != "quad_first"
+            or first.get("quad_options") is None
+            or not any(recipe is original_recipes[0][1] for _method, recipe in recipes)
+            or not all(_plain_request_value(value) for value in first.values())):
+        return False
+    from .quad.options import QuadMeshingOptions
+    try:
+        return QuadMeshingOptions.coerce(first["quad_options"]) is not None
+    except Exception:  # invalid options keep the b16ac98 order, which clears them for native
+        return False
 
 
 def _straight_sided_coons_faces(geometry, selected):
@@ -363,6 +404,7 @@ def generate_automatic_mesh_result(
         recipes = original_recipes[:1]
     else:
         recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
+    speculate = _speculates_explicit_quad_first(policy, first, original_recipes, recipes)
     native_hint = (not policy.strict_method and curvilinear_recovery_selection is None
                    and recipes[0][0] == "native" and original_recipes[0][0] == "auto")
     if curvilinear_recovery_selection is not None:
@@ -372,6 +414,42 @@ def generate_automatic_mesh_result(
                         if method == 'native' else (method, recipe)
                         for method, recipe in recipes)
     attempts: list[Mapping[str, object]] = []
+    # Speculative explicit quad-first attempt (owner decision R1, 2026-11-29). When the
+    # analytic-trim hint put an executable quad-first request (quad_options given)
+    # behind its native recipe, that request is attempted once first. On success it is
+    # the result. Otherwise the recipe list and bookkeeping below run exactly as before,
+    # and the list's own quad-first step replays the memoized outcome instead of
+    # generating again; only the published attempts gain one leading entry.
+    leading: list[Mapping[str, object]] = []
+    speculative_recipe = original_recipes[0][1] if speculate else None
+    speculative_error: Exception | None = None
+    if speculative_recipe is not None:
+        check_budget("automatic meshing: quad_first")
+        speculative_recipe["cancellation_check"] = (original_callback
+            if deadline is None and (original_callback is None or passive_signal)
+            else check_budget)
+        try:
+            result = generate_hybrid_mesh_result(clone_prepared_geometry(geometry), **speculative_recipe)
+            check_budget("automatic meshing candidate complete", invoke_callback=False)
+        except Exception as error:  # noqa: BLE001 - memoized and replayed where the recipe list reaches it
+            if error is callback_error or isinstance(error, (MeshRecoveryIncomplete, _StageCancelled)):
+                raise
+            speculative_error = error
+            leading.append({
+                "method": "quad_first",
+                "status": "rejected",
+                "speculative": True,
+                "error_type": type(error).__name__,
+                "reason": str(error),
+                "problem_element_ids": [],
+            })
+        else:
+            attempts.append({"method": "quad_first", "status": "selected"})
+            selected = AutomaticMeshResult(result, "quad_first", "ready", tuple(attempts))
+            result.mesh.hybrid_diagnostics["automation"] = selected.to_dict()
+            _record_curvilinear_recovery(result, curvilinear_recovery_selection, "quad_first",
+                                         speculative_recipe)
+            return selected
     first_recoverable: Exception | None = None
     admission_error: S3QualityError | None = None
     inspectable_result: HybridMeshResult | None = None
@@ -395,6 +473,9 @@ def generate_automatic_mesh_result(
             if deadline is None and (original_callback is None or passive_signal)
             else check_budget)
         try:
+            if speculative_error is not None and recipe is speculative_recipe:
+                # Same recipe on the same input: replay the speculative outcome.
+                raise speculative_error
             result = generate_hybrid_mesh_result(clone_prepared_geometry(geometry), **recipe)
             # Check elapsed time/passive state after work without executing
             # arbitrary caller code after the engine's final proof frontier.
@@ -455,7 +536,7 @@ def generate_automatic_mesh_result(
                 first_recoverable = MeshError(reason)
             continue
         attempts.append({"method": method, "status": "selected"})
-        selected = AutomaticMeshResult(result, method, "ready", tuple(attempts))
+        selected = AutomaticMeshResult(result, method, "ready", tuple(leading + attempts))
         result.mesh.hybrid_diagnostics["automation"] = selected.to_dict()
         _record_curvilinear_recovery(result, curvilinear_recovery_selection, method, recipe)
         return selected
@@ -499,7 +580,7 @@ def generate_automatic_mesh_result(
                 ),
             })
             selected = AutomaticMeshResult(
-                candidate, method, "inspection_only", tuple(attempts)
+                candidate, method, "inspection_only", tuple(leading + attempts)
             )
             candidate.mesh.hybrid_diagnostics["automation"] = selected.to_dict()
             return selected
