@@ -132,6 +132,6 @@ def test_native_v2_overflowed_determinant_is_uncertain_not_outside():
             np.asarray(((0, 1, 2),), dtype=np.int64),
             np.empty((0, 2), dtype=np.int64),
             orient2d,
-            0.25 * size,
-            0.25 * size,
+            2.0 * size,
+            2.0 * size,
         )
