@@ -1288,6 +1288,14 @@ inline PyObject* py_constrained_triangulate(PyObject*, PyObject* args) {
             if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
                 throw std::runtime_error("compiled triangulation points must be finite");
             }
+            // The exact predicate range (anymesher._coordinate_range).
+            for (const double value : {point.x, point.y}) {
+                if (value != 0.0 && (std::abs(value) > std::ldexp(1.0, 200) ||
+                                     std::abs(value) < std::ldexp(1.0, -200))) {
+                    throw std::runtime_error(
+                        "coordinate outside the exact predicate range");
+                }
+            }
             points.push_back(point);
         }
         segments.reserve(static_cast<std::size_t>(segments_buffer.view.shape[0]));

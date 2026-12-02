@@ -17,8 +17,7 @@ namespace anymesher_native {
 
 // Exact-signed predicates for the ghost seed.  The filters bound roundoff by
 // the permanents (absolute products before subtraction), as the Python
-// predicates do; robust_incircle's filter uses the already-cancelled cross
-// products and is not used here.  Uncertain signs use exact expansions.
+// predicates do.  Uncertain signs use exact expansions.
 inline double ghost_orient(const Point& a, const Point& b, const Point& c) {
     const double ax = a.x - c.x, ay = a.y - c.y, bx = b.x - c.x, by = b.y - c.y;
     const double left = ax * by, right = ay * bx, determinant = left - right;

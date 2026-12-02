@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from ._coordinate_range import require_coordinate_range
 from .errors import MeshError
 from .native import NativeTriangulation
 
@@ -168,6 +169,7 @@ class CompiledNativeBoundary:
         if not COMPILED_TRIANGULATION_AVAILABLE:
             raise MeshError("compiled triangulation capability is unavailable")
         made_points = _strict_float64_matrix(points, 2, "points")
+        require_coordinate_range(made_points)
         made_segments = _strict_int64_matrix(segments, 2, "segments")
         made_outer = _strict_int64_vector(outer_loop, "outer_loop")
         made_holes = tuple(
@@ -227,6 +229,7 @@ def orient2d(
     c = np.asarray(third, dtype=np.float64)
     if a.shape != (2,) or b.shape != (2,) or c.shape != (2,):
         raise ValueError("orient2d points must be 2-vectors")
+    require_coordinate_range((a, b, c))
     if _compiled is not None:
         candidate = float(_compiled.orient2d(*a, *b, *c))
     else:
@@ -257,6 +260,7 @@ def incircle(
     values = [np.asarray(item, dtype=np.float64) for item in (first, second, third, point)]
     if any(item.shape != (2,) for item in values):
         raise ValueError("incircle points must be 2-vectors")
+    require_coordinate_range(values)
     a, b, c, d = values
     offsets = np.vstack((a - d, b - d, c - d))
     if _compiled is not None:
@@ -598,6 +602,8 @@ def native_mutable_t3_insert(
     value = np.asarray(candidate, dtype=np.float64)
     if value.shape != (2,) or not np.all(np.isfinite(value)):
         raise TypeError("candidate must be one finite 2D point")
+    require_coordinate_range(made_points)
+    require_coordinate_range(value)
     from .triangulation import orient2d as orientation_oracle
 
     if topology_state is not None and not _native_t3_incidence_available():
