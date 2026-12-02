@@ -78,13 +78,21 @@ def test_compiled_kernel_itself_refuses_out_of_range_coordinates():
         )
 
 
-def test_standalone_pslg_helpers_and_batch_orientation_refuse_out_of_range():
+def test_batch_orientation_refuses_out_of_range():
+    points = np.ascontiguousarray(SQUARE[:4] * 2.0**-600)
+    with pytest.raises(_error()):
+        native_cpp.orient2d_many(points, np.asarray(((0, 1, 2), (0, 2, 3)), dtype=np.int64))
+
+
+@pytest.mark.skipif(
+    not native_cpp.COMPILED_QUALITY_PIPELINE_AVAILABLE, reason="optional C++17 module absent"
+)
+def test_standalone_pslg_helpers_refuse_out_of_range():
     points = np.ascontiguousarray(SQUARE[:4] * 2.0**-600)
     outer = np.arange(4, dtype=np.int64)
     segments = np.column_stack((outer, np.roll(outer, -1)))
     cells = np.asarray(((0, 1, 2), (0, 2, 3)), dtype=np.int64)
     for call in (
-        lambda: native_cpp.orient2d_many(points, cells),
         lambda: native_cpp.pslg_segment_memberships(points, segments, 1.0e-12),
         lambda: native_cpp.pslg_domain_classification(points, outer, (), 1.0e-12),
         lambda: native_cpp.validate_native_triangulation(
