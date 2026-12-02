@@ -16,7 +16,7 @@ from anymesher import native_cpp
 from anymesher.triangulation import constrained_planar_triangulation, incircle, orient2d
 
 compiled = native_cpp._compiled
-pytestmark = pytest.mark.skipif(
+needs_compiled = pytest.mark.skipif(
     not native_cpp.COMPILED_TRIANGULATION_AVAILABLE, reason="optional C++17 module absent"
 )
 
@@ -39,6 +39,7 @@ CHAIN = (
 )
 
 
+@needs_compiled
 def test_nearly_straight_boundary_chain_triangulates_like_the_reference():
     chain = _points(CHAIN)
     x0, x1 = -0.005, 0.1
@@ -100,4 +101,37 @@ def test_native_v2_cavity_incircle_defers_to_the_adaptive_predicate(rows):
             orient2d,
             float(quad[3, 0]),
             float(quad[3, 1]),
+        )
+
+
+@pytest.mark.parametrize("compiled_path", (True, False))
+def test_wrappers_bound_the_determinant_they_evaluated(monkeypatch, compiled_path):
+    if not compiled_path:
+        monkeypatch.setattr(native_cpp, "_compiled", None)
+    big = 2.0**54
+    # orient2d: the rounding of the first-anchored determinant was bounded by
+    # the products of the third-anchored one.
+    triple = ((big, big), (1.0, 0.0), (np.nextafter(1.0, np.inf), 0.5))
+    assert _sign(native_cpp.orient2d(*triple)) == _sign(orient2d(*triple))
+    # incircle: the NumPy fallback used a pivoted-LU determinant.
+    quad = ((big, big), (1.0, 0.0), (1.1, 0.0), (0.0, 0.0))
+    expected = _sign(incircle(*quad)) * _sign(orient2d(*quad[:3]))
+    assert _sign(native_cpp.incircle(*quad)) == expected
+
+
+@pytest.mark.skipif(
+    not native_cpp.COMPILED_NATIVE_V2_AVAILABLE, reason="optional C++17 module absent"
+)
+def test_native_v2_overflowed_determinant_is_uncertain_not_outside():
+    # Opposing overflowed terms give NaN, which must not count as certified.
+    size = 1.0e100
+    points = np.asarray(((0.0, 0.0), (size, 0.0), (0.0, size)))
+    with pytest.raises(RuntimeError, match="requires the adaptive Python predicate"):
+        compiled.native_v2_mutable_t3_insert(
+            points,
+            np.asarray(((0, 1, 2),), dtype=np.int64),
+            np.empty((0, 2), dtype=np.int64),
+            orient2d,
+            0.25 * size,
+            0.25 * size,
         )

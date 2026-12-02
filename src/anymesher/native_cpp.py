@@ -234,10 +234,12 @@ def orient2d(
             (b[0] - a[0]) * (c[1] - a[1])
             - (b[1] - a[1]) * (c[0] - a[0])
         )
-    ax, ay = a - c
-    bx, by = b - c
+    # Bound the products of the determinant that was evaluated (anchored at
+    # ``a``); another anchoring does not bound its roundoff.
+    ax, ay = b - a
+    bx, by = c - a
     error = 8.0 * np.finfo(float).eps * (abs(ax * by) + abs(ay * bx))
-    if abs(candidate) <= error:
+    if not abs(candidate) > error:
         from .triangulation import orient2d as adaptive_orient2d
 
         return adaptive_orient2d(a, b, c)
@@ -260,8 +262,8 @@ def incircle(
     if _compiled is not None:
         candidate = float(_compiled.incircle(*a, *b, *c, *d))
     else:
-        lifted = np.column_stack((offsets, np.sum(offsets * offsets, axis=1)))
-        candidate = float(np.linalg.det(lifted))
+        # No bound here covers a pivoted-LU determinant: use the exact path.
+        candidate = float("nan")
     first_offset, second_offset, third_offset = offsets
     first_lift, second_lift, third_lift = np.sum(offsets * offsets, axis=1)
     # The permanent: bound the products before the cross products cancel.
@@ -273,7 +275,7 @@ def incircle(
         + second_lift * (abs(ax * cy) + abs(ay * cx))
         + third_lift * (abs(ax * by) + abs(ay * bx))
     )
-    if abs(candidate) <= 32.0 * np.finfo(float).eps * scale:
+    if not abs(candidate) > 32.0 * np.finfo(float).eps * scale:
         from .triangulation import incircle as adaptive_incircle
         from .triangulation import orient2d as adaptive_orient2d
 
