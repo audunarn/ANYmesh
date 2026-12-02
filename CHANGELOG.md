@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Native point location failures ("native point location did not converge" / "left the super-triangle"): the
+  compiled in-circle and orientation filters now bound roundoff from the determinant they evaluate, before any
+  cancellation, so almost collinear stations are no longer certified with a wrong sign.
+- **New refusal (contract, owner decision 2026-12-02):** the native predicates and triangulator raise
+  `CoordinateRangeError` for a coordinate with `|x| > 2**200` or `0 < |x| < 2**-200`; zero stays allowed.
+  Private `_native` bindings other than `constrained_triangulate` are not entries of this contract.
+
 - Qualified-S3 preparation checks quad owner authority after repair (contract P1b, owner decisions 2026-11-28/29).
   The owner-authority pass before repair evaluates only the triangles' owner normals, the only ones repair
   uses; quads are checked by the existing pass after repair.

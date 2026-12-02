@@ -281,8 +281,12 @@ inline double robust_incircle(
     const double second_term = blift * (cx * ay - cy * ax);
     const double third_term = clift * (ax * by - ay * bx);
     const double determinant = first_term + second_term + third_term;
-    const double scale = std::abs(first_term) + std::abs(second_term) +
-                         std::abs(third_term);
+    // Bound the products before they are subtracted (the permanent): the
+    // cross products can cancel almost completely, and a bound taken from the
+    // cancelled terms certifies signs that are pure roundoff.
+    const double scale = alift * (std::abs(bx * cy) + std::abs(by * cx))
+                       + blift * (std::abs(cx * ay) + std::abs(cy * ax))
+                       + clift * (std::abs(ax * by) + std::abs(ay * bx));
     if (std::abs(determinant) >
         32.0 * std::numeric_limits<double>::epsilon() * scale) {
         return determinant;
@@ -1283,6 +1287,14 @@ inline PyObject* py_constrained_triangulate(PyObject*, PyObject* args) {
                               float64_at(points_buffer.view, row, 1)};
             if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
                 throw std::runtime_error("compiled triangulation points must be finite");
+            }
+            // The exact predicate range (anymesher._coordinate_range).
+            for (const double value : {point.x, point.y}) {
+                if (value != 0.0 && (std::abs(value) > std::ldexp(1.0, 200) ||
+                                     std::abs(value) < std::ldexp(1.0, -200))) {
+                    throw std::runtime_error(
+                        "coordinate outside the exact predicate range");
+                }
             }
             points.push_back(point);
         }

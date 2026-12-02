@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from ._coordinate_range import require_coordinate_range
 from .errors import MeshError
 from .native import NativeTriangulation
 
@@ -168,6 +169,7 @@ class CompiledNativeBoundary:
         if not COMPILED_TRIANGULATION_AVAILABLE:
             raise MeshError("compiled triangulation capability is unavailable")
         made_points = _strict_float64_matrix(points, 2, "points")
+        require_coordinate_range(made_points)
         made_segments = _strict_int64_matrix(segments, 2, "segments")
         made_outer = _strict_int64_vector(outer_loop, "outer_loop")
         made_holes = tuple(
@@ -227,6 +229,7 @@ def orient2d(
     c = np.asarray(third, dtype=np.float64)
     if a.shape != (2,) or b.shape != (2,) or c.shape != (2,):
         raise ValueError("orient2d points must be 2-vectors")
+    require_coordinate_range((a, b, c))
     if _compiled is not None:
         candidate = float(_compiled.orient2d(*a, *b, *c))
     else:
@@ -234,10 +237,12 @@ def orient2d(
             (b[0] - a[0]) * (c[1] - a[1])
             - (b[1] - a[1]) * (c[0] - a[0])
         )
-    ax, ay = a - c
-    bx, by = b - c
+    # Bound the products of the determinant that was evaluated (anchored at
+    # ``a``); another anchoring does not bound its roundoff.
+    ax, ay = b - a
+    bx, by = c - a
     error = 8.0 * np.finfo(float).eps * (abs(ax * by) + abs(ay * bx))
-    if abs(candidate) <= error:
+    if not abs(candidate) > error:
         from .triangulation import orient2d as adaptive_orient2d
 
         return adaptive_orient2d(a, b, c)
@@ -255,33 +260,26 @@ def incircle(
     values = [np.asarray(item, dtype=np.float64) for item in (first, second, third, point)]
     if any(item.shape != (2,) for item in values):
         raise ValueError("incircle points must be 2-vectors")
+    require_coordinate_range(values)
     a, b, c, d = values
     offsets = np.vstack((a - d, b - d, c - d))
     if _compiled is not None:
         candidate = float(_compiled.incircle(*a, *b, *c, *d))
     else:
-        lifted = np.column_stack((offsets, np.sum(offsets * offsets, axis=1)))
-        candidate = float(np.linalg.det(lifted))
+        # No bound here covers a pivoted-LU determinant: use the exact path.
+        candidate = float("nan")
     first_offset, second_offset, third_offset = offsets
     first_lift, second_lift, third_lift = np.sum(offsets * offsets, axis=1)
-    first_cross = (
-        second_offset[0] * third_offset[1]
-        - second_offset[1] * third_offset[0]
-    )
-    second_cross = (
-        first_offset[0] * third_offset[1]
-        - first_offset[1] * third_offset[0]
-    )
-    third_cross = (
-        first_offset[0] * second_offset[1]
-        - first_offset[1] * second_offset[0]
-    )
+    # The permanent: bound the products before the cross products cancel.
+    ax, ay = first_offset
+    bx, by = second_offset
+    cx, cy = third_offset
     scale = (
-        abs(first_lift * first_cross)
-        + abs(second_lift * second_cross)
-        + abs(third_lift * third_cross)
+        first_lift * (abs(bx * cy) + abs(by * cx))
+        + second_lift * (abs(ax * cy) + abs(ay * cx))
+        + third_lift * (abs(ax * by) + abs(ay * bx))
     )
-    if abs(candidate) <= 32.0 * np.finfo(float).eps * scale:
+    if not abs(candidate) > 32.0 * np.finfo(float).eps * scale:
         from .triangulation import incircle as adaptive_incircle
         from .triangulation import orient2d as adaptive_orient2d
 
@@ -298,6 +296,7 @@ def orient2d_many(points: Any, triangles: Any) -> np.ndarray:
     made_triangles = np.ascontiguousarray(triangles, dtype=np.int64)
     if made_points.ndim != 2 or made_points.shape[1] != 2:
         raise ValueError("points must have shape (n, 2)")
+    require_coordinate_range(made_points)
     if made_triangles.ndim != 2 or made_triangles.shape[1] != 3:
         raise ValueError("triangles must have shape (m, 3)")
     if _compiled is not None:
@@ -337,6 +336,7 @@ def pslg_segment_memberships(
     if not COMPILED_QUALITY_PIPELINE_AVAILABLE:
         return None
     made_points = _strict_float64_matrix(points, 2, "points")
+    require_coordinate_range(made_points)
     made_segments = _strict_int64_matrix(segments, 2, "segments")
     try:
         rows = _compiled.pslg_segment_memberships(
@@ -356,6 +356,7 @@ def pslg_domain_classification(
     if not COMPILED_QUALITY_PIPELINE_AVAILABLE:
         return None
     made_points = _strict_float64_matrix(points, 2, "points")
+    require_coordinate_range(made_points)
     made_outer = _strict_int64_vector(outer, "outer")
     made_holes = tuple(
         _strict_int64_vector(hole, f"holes[{number}]")
@@ -391,6 +392,7 @@ def validate_native_triangulation(
     if not COMPILED_QUALITY_PIPELINE_AVAILABLE:
         return None
     made_points = _strict_float64_matrix(points, 2, "points")
+    require_coordinate_range(made_points)
     made_triangles = _strict_int64_matrix(triangles, 3, "triangles")
     made_segments = _strict_int64_matrix(segments, 2, "segments")
     made_boundary = _strict_int64_matrix(
@@ -604,6 +606,8 @@ def native_mutable_t3_insert(
     value = np.asarray(candidate, dtype=np.float64)
     if value.shape != (2,) or not np.all(np.isfinite(value)):
         raise TypeError("candidate must be one finite 2D point")
+    require_coordinate_range(made_points)
+    require_coordinate_range(value)
     from .triangulation import orient2d as orientation_oracle
 
     if topology_state is not None and not _native_t3_incidence_available():

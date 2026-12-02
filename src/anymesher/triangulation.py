@@ -23,6 +23,7 @@ from .native import (
     _run_ghost_native_seed,
     _run_reference_native_seed,
 )
+from ._coordinate_range import require_coordinate_range
 from ._ghost_seed import GhostSeedRefusal, ghost_bowyer_watson
 
 __all__ = [
@@ -630,6 +631,7 @@ def _prepare_pslg(
         raise MeshError("planar points must have shape (n, 2), n >= 3")
     if not np.all(np.isfinite(points)):
         raise MeshError("planar points must be finite")
+    require_coordinate_range(points)
     extent = max(float(np.ptp(points[:, 0])), float(np.ptp(points[:, 1])), 1.0)
     epsilon = extent * 1.0e-12 if tolerance is None else float(tolerance)
     if not np.isfinite(epsilon) or epsilon <= 0.0:
@@ -716,6 +718,7 @@ def _prepare_pslg(
         if not any(np.linalg.norm(crossing - candidate) <= epsilon for candidate in mutable_points):
             mutable_points.append(crossing)
     points = np.asarray(mutable_points, dtype=np.float64)
+    require_coordinate_range(points)  # constraint crossings are new points
 
     compiled_memberships = None
     if compiled_kernels:

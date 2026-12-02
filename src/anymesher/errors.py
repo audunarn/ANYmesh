@@ -6,11 +6,15 @@ from anygeometry.errors import GeometryError
 
 __all__ = [
     "GeometryError", "MeshError", "StructuredQualityRejected", "NativeSurfaceUnsupported",
-    "StructuredElementLimitExceeded",
+    "StructuredElementLimitExceeded", "CoordinateRangeError",
 ]
 
 class MeshError(ValueError):
     """Raised when a mesh cannot be generated from the given geometry."""
+
+
+class CoordinateRangeError(MeshError):
+    """A coordinate lies outside the range of the exact triangulation predicates."""
 
 
 class StructuredQualityRejected(MeshError):

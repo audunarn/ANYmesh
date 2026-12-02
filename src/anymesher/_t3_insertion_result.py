@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._coordinate_range import require_coordinate_range
 from .errors import MeshError
 
 class _RejectedInsertionCavity(MeshError):
@@ -81,6 +82,8 @@ def _positive_cells(points, rows, oracle, callback):
         _poll(callback, "native-v2 insertion result orientation validation")
         selected = rows[start:start + _BATCH]
         a, b, c = (points[selected[:, column]] for column in range(3))
+        for corner in (a, b, c):
+            require_coordinate_range(corner)
         with np.errstate(over="ignore", invalid="ignore"):
             ac, bc = a - c, b - c
             first, second = ac[:, 0] * bc[:, 1], ac[:, 1] * bc[:, 0]

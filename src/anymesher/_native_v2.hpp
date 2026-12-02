@@ -206,7 +206,7 @@ inline long double orient(const Point& a, const Point& b, const Point& c) {
     const double determinant = ax * by - ay * bx;
     const double error = 8.0 * std::numeric_limits<double>::epsilon() *
                          (std::abs(ax * by) + std::abs(ay * bx));
-    if (std::abs(determinant) <= error) {
+    if (!(std::abs(determinant) > error)) {  // NaN is uncertain too
         throw PredicateUncertain("orientation requires the adaptive Python predicate");
     }
     return static_cast<long double>(determinant);
@@ -226,12 +226,14 @@ inline long double in_circle(
     long double result =
         static_cast<long double>(first) - static_cast<long double>(second) +
         static_cast<long double>(third);
+    // The permanent: a bound taken after the cross products cancel can
+    // certify a sign that is pure roundoff.
     const long double scale =
-        static_cast<long double>(std::abs(first)) +
-        static_cast<long double>(std::abs(second)) +
-        static_cast<long double>(std::abs(third));
-    if (std::abs(result) <=
-        32.0L * std::numeric_limits<double>::epsilon() * scale) {
+        static_cast<long double>((ax * ax + ay * ay) * (std::abs(bx * cy) + std::abs(by * cx))) +
+        static_cast<long double>((bx * bx + by * by) * (std::abs(ax * cy) + std::abs(ay * cx))) +
+        static_cast<long double>((cx * cx + cy * cy) * (std::abs(ax * by) + std::abs(ay * bx)));
+    if (!(std::abs(result) >  // NaN is uncertain too
+          32.0L * std::numeric_limits<double>::epsilon() * scale)) {
         throw PredicateUncertain("in-circle test requires the adaptive Python predicate");
     }
     if (orient(a, b, c) < 0.0L) {
