@@ -14,6 +14,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from ._coordinate_range import require_coordinate_range
 from .errors import MeshError
 from ._component_reservations import ComponentNodeReservationPool
 from ._t3_incidence import T3IncidenceIndex
@@ -574,6 +575,8 @@ class MutableT3Topology:
     ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
         if type(preserve_splittable) is not bool:
             raise MeshError('invalid constraint-preserving insertion option')
+        require_coordinate_range(self._points)
+        require_coordinate_range(candidate)
         nonremovable = (frozenset(self._protected_edges | set(self._splittable_intervals))
                         if preserve_splittable else self.protected_edges)
         scale = max(float(np.ptp(self._points, axis=0).max()), 1.0)

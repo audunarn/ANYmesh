@@ -76,3 +76,28 @@ def test_compiled_kernel_itself_refuses_out_of_range_coordinates():
             np.ascontiguousarray(SQUARE[:4] * 2.0**250), np.ascontiguousarray(segments),
             outer, np.empty(0, dtype=np.int64), np.zeros(1, dtype=np.int64), None,
         )
+
+
+def test_standalone_pslg_helpers_and_batch_orientation_refuse_out_of_range():
+    points = np.ascontiguousarray(SQUARE[:4] * 2.0**-600)
+    outer = np.arange(4, dtype=np.int64)
+    segments = np.column_stack((outer, np.roll(outer, -1)))
+    cells = np.asarray(((0, 1, 2), (0, 2, 3)), dtype=np.int64)
+    for call in (
+        lambda: native_cpp.orient2d_many(points, cells),
+        lambda: native_cpp.pslg_segment_memberships(points, segments, 1.0e-12),
+        lambda: native_cpp.pslg_domain_classification(points, outer, (), 1.0e-12),
+        lambda: native_cpp.validate_native_triangulation(
+            points, cells, segments, segments, np.empty((0, 2), dtype=np.int64),
+            outer, (), 1.0e-12),
+    ):
+        with pytest.raises(_error()):
+            call()
+
+
+def test_python_insertion_refuses_an_out_of_range_candidate():
+    from anymesher.native_v2 import MutableT3Topology
+
+    topology = MutableT3Topology(SQUARE[:3], ((0, 1, 2),))
+    with pytest.raises(_error()):
+        topology._python_insert_with_owners(np.asarray((2.0**-201, 0.25)))

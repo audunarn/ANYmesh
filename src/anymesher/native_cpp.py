@@ -296,6 +296,7 @@ def orient2d_many(points: Any, triangles: Any) -> np.ndarray:
     made_triangles = np.ascontiguousarray(triangles, dtype=np.int64)
     if made_points.ndim != 2 or made_points.shape[1] != 2:
         raise ValueError("points must have shape (n, 2)")
+    require_coordinate_range(made_points)
     if made_triangles.ndim != 2 or made_triangles.shape[1] != 3:
         raise ValueError("triangles must have shape (m, 3)")
     if _compiled is not None:
@@ -335,6 +336,7 @@ def pslg_segment_memberships(
     if not COMPILED_QUALITY_PIPELINE_AVAILABLE:
         return None
     made_points = _strict_float64_matrix(points, 2, "points")
+    require_coordinate_range(made_points)
     made_segments = _strict_int64_matrix(segments, 2, "segments")
     try:
         rows = _compiled.pslg_segment_memberships(
@@ -354,6 +356,7 @@ def pslg_domain_classification(
     if not COMPILED_QUALITY_PIPELINE_AVAILABLE:
         return None
     made_points = _strict_float64_matrix(points, 2, "points")
+    require_coordinate_range(made_points)
     made_outer = _strict_int64_vector(outer, "outer")
     made_holes = tuple(
         _strict_int64_vector(hole, f"holes[{number}]")
@@ -389,6 +392,7 @@ def validate_native_triangulation(
     if not COMPILED_QUALITY_PIPELINE_AVAILABLE:
         return None
     made_points = _strict_float64_matrix(points, 2, "points")
+    require_coordinate_range(made_points)
     made_triangles = _strict_int64_matrix(triangles, 3, "triangles")
     made_segments = _strict_int64_matrix(segments, 2, "segments")
     made_boundary = _strict_int64_matrix(

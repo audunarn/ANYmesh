@@ -5,7 +5,9 @@ Differences of admitted binary64 values are multiples of ``2**-252``, so the
 degree-four in-circle terms (and their error-free tails) neither underflow nor
 overflow, super-triangle vertices included.  Outside the range the filtered
 predicates can certify wrong signs, so the input is refused.  Non-finite values
-are left to each caller's own check.
+are left to each caller's own check.  The check sits at the public Python
+entries and at the compiled triangulation kernel; the other private
+``_native`` bindings are internal and are not entries of this contract.
 """
 from __future__ import annotations
 
