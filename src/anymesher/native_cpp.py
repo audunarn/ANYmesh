@@ -264,22 +264,14 @@ def incircle(
         candidate = float(np.linalg.det(lifted))
     first_offset, second_offset, third_offset = offsets
     first_lift, second_lift, third_lift = np.sum(offsets * offsets, axis=1)
-    first_cross = (
-        second_offset[0] * third_offset[1]
-        - second_offset[1] * third_offset[0]
-    )
-    second_cross = (
-        first_offset[0] * third_offset[1]
-        - first_offset[1] * third_offset[0]
-    )
-    third_cross = (
-        first_offset[0] * second_offset[1]
-        - first_offset[1] * second_offset[0]
-    )
+    # The permanent: bound the products before the cross products cancel.
+    ax, ay = first_offset
+    bx, by = second_offset
+    cx, cy = third_offset
     scale = (
-        abs(first_lift * first_cross)
-        + abs(second_lift * second_cross)
-        + abs(third_lift * third_cross)
+        first_lift * (abs(bx * cy) + abs(by * cx))
+        + second_lift * (abs(ax * cy) + abs(ay * cx))
+        + third_lift * (abs(ax * by) + abs(ay * bx))
     )
     if abs(candidate) <= 32.0 * np.finfo(float).eps * scale:
         from .triangulation import incircle as adaptive_incircle
