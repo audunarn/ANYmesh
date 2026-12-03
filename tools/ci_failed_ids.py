@@ -65,7 +65,14 @@ def failed_ids(report: Path) -> list[str]:
     total = 0
     for suite in suites:
         cases = suite.findall('testcase')
-        counted = {'tests': len(cases),
+        # A test that fails and then errors in teardown has two rows, which pytest
+        # counts as one test.
+        kinds = {}
+        for case in cases:
+            kinds.setdefault((case.get('classname'), case.get('name')), []).append(
+                (case.find('failure') is not None, case.find('error') is not None))
+        doubled = sum(sorted(rows) == [(False, True), (True, False)] for rows in kinds.values())
+        counted = {'tests': len(cases) - doubled,
                    'failures': sum(len(case.findall('failure')) for case in cases),
                    'errors': sum(len(case.findall('error')) for case in cases)}
         for key, value in counted.items():
