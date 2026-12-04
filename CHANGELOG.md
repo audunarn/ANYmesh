@@ -11,6 +11,7 @@
   `quality_options` still applies. A request with any control quad-first would not
   honour (strict certification, audit policy, change set, supplied seeding, non-default native options,
   `recombine=False`, a native backend other than `auto`/`python`) keeps the refusal.
+  So does any request value that is not an exact built-in type or a library option class (NumPy values included).
   Automatic's `layout_policy="existing"` counts as no choice: the fallback uses quad-first's adaptive layout.
 - Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
   no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of

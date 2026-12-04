@@ -163,6 +163,31 @@ _FALLBACK_NEUTRAL = frozenset({
 })
 
 
+def _exact_request_value(value: Any) -> bool:
+    """Whether a value can be read again unchanged (decision 2026-12-04).
+
+    Only exact built-in types and the library's own option classes, containers
+    included; subclasses, iterators, NumPy values and any other object do not
+    qualify, so such a request keeps its refusal.
+    """
+
+    from .hybrid import CertificationMode, GeometryMutationPolicy, MeshingStrategy, OverlapPolicy
+    from .native_v2 import NativeMeshingOptions
+    from .preparation import StructuralPreparationOptions
+    from .refinement import Refinement
+    from .structured import StructuredMeshingOptions
+
+    kind = type(value)
+    if kind in (type(None), bool, int, float, str):
+        return True
+    if kind in (tuple, list, set, frozenset):
+        return all(_exact_request_value(item) for item in value)
+    if kind is dict:
+        return all(_exact_request_value(item) for pair in value.items() for item in pair)
+    return kind in (CertificationMode, GeometryMutationPolicy, MeshingStrategy, OverlapPolicy,
+                    NativeMeshingOptions, StructuralPreparationOptions, Refinement, StructuredMeshingOptions)
+
+
 def _seeding_fallback_applies(first: Mapping[str, Any]) -> bool:
     """Whether Automatic may hand this request to quad_first without losing part of it."""
 
@@ -179,8 +204,9 @@ def _quad_first_honours(first: Mapping[str, Any]) -> bool:
 
     if _requested_route(first) != "auto" or first.get("order", "linear") != "linear":
         return False
-    # A one-shot value is used up by the first attempt.
-    if not all(isinstance(value, set) or _plain_request_value(value) for value in first.values()):
+    # A value the first attempt could use up or change must not be handed on.
+    # The callback is called, not read.
+    if not all(_exact_request_value(value) for name, value in first.items() if name != "cancellation_check"):
         return False
     judged = {
         # No quad-first geometry audit exists.

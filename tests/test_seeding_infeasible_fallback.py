@@ -324,3 +324,53 @@ def test_the_fallback_is_judged_by_the_policy_given_at_entry():
     with pytest.raises(Exception) as caught:
         _automatic(slot_plate(), strategy="auto", quality_options=policy, cancellation_check=loosen, **_refined())
     assert "quality policy failed" in f"{caught.value} {getattr(caught.value, '__notes__', '')}"
+
+
+class _ReadOnce:
+    """A sequence with no ``__iter__`` whose items can be read only once."""
+
+    def __init__(self, items):
+        self._items = iter(items)
+
+    def __getitem__(self, index):
+        try:
+            return next(self._items)
+        except StopIteration:
+            raise IndexError(index)
+
+
+class _OwnList(list):
+    pass
+
+
+@pytest.mark.parametrize("extra", [
+    {"beam_edges": _ReadOnce([1])},
+    {"beam_edges": _OwnList([1])},
+    {"overrides": {1: _ReadOnce([2])}},
+    {"member_ids": range(0)},
+], ids=["read-once", "list-subclass", "nested", "range"])
+def test_only_exact_built_in_values_fall_back(extra):
+    assert not recovery_module._seeding_fallback_applies(
+        {"strategy": "auto", "structural_preparation": NO_CONNECTIONS, **extra})
+
+
+def test_anyfem_automatic_request_reaches_the_fallback():
+    """The keywords and exact value types of ANYfem's Automatic request (captured 2026-12-04)."""
+    from anymesher.native_v2 import NativeMeshingOptions
+    from anymesher.structured import StructuredMeshingOptions
+
+    g = slot_plate()
+    selected = generate_automatic_mesh_result(
+        g, automation=MeshAutomationOptions(), fallback_structured_options=None,
+        target_size=0.03, strategy="auto", overrides={}, beam_edges=(), beam_offsets={}, member_ids=(),
+        face_ids=tuple(sorted(g.faces)), seeding=None,
+        refinements=[refine_at((0.0, A, 0.0), 0.01, radius=0.04)], order="linear",
+        certification_mode="interactive", change_set=None, cancellation_check=None, native_backend="auto",
+        quad_options=None, layout_policy="existing", quad_t3_minimum_angle=15.0, quad_t3_angle_action="error",
+        structural_preparation=dict(NO_CONNECTIONS), mutation_policy="working_copy", qualified_s3=False,
+        structured_options=None, recombine=True, native_options=NativeMeshingOptions())
+    assert selected.selected_method == "quad_first"
+    # The uniform request also carries structured options and an owner callback.
+    assert recovery_module._seeding_fallback_applies({
+        "strategy": "auto", "structural_preparation": dict(NO_CONNECTIONS),
+        "structured_options": StructuredMeshingOptions(), "cancellation_check": lambda phase: None})
