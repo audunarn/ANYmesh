@@ -237,3 +237,41 @@ def test_strict_mixed_request_still_refuses():
     with pytest.raises((SeedingConflict, MeshError)) as caught:
         generate_automatic_mesh_result(g, automation=MeshAutomationOptions(strict_method=True), **_mixed(island))
     assert _infeasible(caught.value)
+
+
+@pytest.mark.parametrize("extra", [
+    {"certification_mode": "strict"},
+    {"audit_policy": object()},
+    {"change_set": object()},
+    {"recombine": False},
+    {"native_options": {"point_placement": "frontal_delaunay", "metric_mode": "isotropic_spatial"}},
+], ids=["strict-certification", "audit-policy", "change-set", "triangles", "native-options"])
+def test_a_control_quad_first_would_drop_keeps_refusing(monkeypatch, extra):
+    real = recovery_module.generate_hybrid_mesh_result
+    quad_calls = []
+
+    def watch(geometry, **options):
+        if options.get("quad_options") is not None:
+            quad_calls.append(None)
+        return real(geometry, **options)
+
+    monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", watch)
+    with pytest.raises(Exception):
+        _automatic(slot_plate(), strategy="auto", **_refined(), **extra)
+    assert quad_calls == []
+
+
+def test_product_style_controls_still_fall_back():
+    selected = _automatic(
+        slot_plate(), strategy="auto", certification_mode="interactive", native_backend="auto",
+        native_options=None, recombine=True, qualified_s3=False, seeding=None, change_set=None,
+        beam_edges=(), member_ids=None, overrides={}, quad_options=None, layout_policy="existing",
+        **_refined())
+    assert selected.selected_method == "quad_first"
+
+
+@pytest.mark.parametrize("extra", [{"native_options": {"bogus": 1}}, {"structural_preparation": "bogus"}],
+                         ids=["native-options", "preparation"])
+def test_judging_the_request_never_raises(extra):
+    # An invalid control keeps the mesher's own refusal, raised where it always was.
+    assert recovery_module._seeding_fallback_applies({"strategy": "auto", **extra}) is False

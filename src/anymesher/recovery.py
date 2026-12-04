@@ -147,9 +147,31 @@ def _requested_route(options: Mapping[str, Any]) -> str:
     return _route_name(options).strip().lower()
 
 
+# Request controls the quad-first recipe honours, or that carry no result contract.
+# ``structured_options`` and ``_native_surface_options`` are dropped, as by every
+# other recovery recipe; ``native_backend`` is replaced by the quad route's own.
+# Any control not listed or judged below keeps the refusal.
+_FALLBACK_NEUTRAL = frozenset({
+    "target_size", "strategy", "overrides", "beam_edges", "beam_offsets", "member_ids",
+    "face_ids", "refinements", "order", "native_backend", "quality_options",
+    "structural_preparation", "qualified_s3", "overlap_policy", "mutation_policy",
+    "cancellation_check", "structured_options", "_native_surface_options",
+    "quad_t3_minimum_angle", "quad_t3_angle_action",
+})
+
+
 def _seeding_fallback_applies(first: Mapping[str, Any]) -> bool:
     """Whether Automatic may hand this request to quad_first without losing part of it."""
 
+    try:
+        return _quad_first_honours(first)
+    except Exception:  # an invalid control is the mesher's to refuse, where it always did
+        return False
+
+
+def _quad_first_honours(first: Mapping[str, Any]) -> bool:
+
+    from .native_v2 import NativeMeshingOptions
     from .preparation import StructuralPreparationOptions
 
     if _requested_route(first) != "auto" or first.get("order", "linear") != "linear":
@@ -157,6 +179,22 @@ def _seeding_fallback_applies(first: Mapping[str, Any]) -> bool:
     # A one-shot value is used up by the first attempt.
     if not all(isinstance(value, set) or _plain_request_value(value) for value in first.values()):
         return False
+    judged = {
+        # No quad-first geometry audit exists.
+        "certification_mode": lambda value: str(getattr(value, "value", value)).strip().lower()
+                                            in ("none", "interactive"),
+        "recombine": lambda value: value is True,
+        "layout_policy": lambda value: value in (None, "existing"),
+        "native_options": lambda value: NativeMeshingOptions.coerce(value) == NativeMeshingOptions.coerce(None),
+    }
+    for name, value in first.items():
+        if name in _FALLBACK_NEUTRAL:
+            continue
+        if name in judged:
+            if not judged[name](value):
+                return False
+        elif value is not None:  # seeding, change_set, audit_policy, quad and approximation controls
+            return False
     # The quad pipeline makes no automatic connections, so none may be asked for.
     # Leaving the option out asks for all of them.
     preparation = StructuralPreparationOptions.create(first.get("structural_preparation"))
