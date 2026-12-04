@@ -13,7 +13,7 @@ from anygeometry.model import GeometryModel
 from anygeometry.surfaces import Plane
 
 import anymesher.seeding as seeding_module
-from anymesher import generate_mesh, refine_at, solve_seeding
+from anymesher import generate_mesh, solve_seeding
 from anymesher.seeding import SeedingConflict
 
 R, A, H = 0.010, 0.040, 0.160  # end radius, half slot length, half plate width
@@ -81,11 +81,9 @@ def slot_plate(drops=None):
 @pytest.mark.parametrize("request_mesh", [
     lambda g: solve_seeding(g, target_size=0.03),
     lambda g: generate_mesh(g, target_size=0.03, strategy="auto"),
-    lambda g: generate_mesh(g, target_size=0.03, strategy="native",
-                            refinements=[refine_at((0.0, A, 0.0), 0.01, radius=0.04)]),
-], ids=["solve_seeding", "auto", "native-refined"])
+], ids=["solve_seeding", "auto"])
 def test_contradictory_slot_faces_are_named(request_mesh):
-    # PR B changes which of these requests still refuse.
+    # A direct hybrid auto request has no recovery chain, so it keeps refusing.
     with pytest.raises(Exception) as caught:
         request_mesh(slot_plate())
     error = caught.value

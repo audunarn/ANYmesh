@@ -66,6 +66,7 @@ PARAMETERS = {
     '_respect_native_growth_limit': ('neutral', 'the tensor enforces the growth gate itself'),
     '_independent_beams': ('neutral', 'beams are refused'),
     '_nurbs_tensor': ('neutral', 'route selector'),
+    '_release_planar_on_infeasible': ('neutral', 'applies only to a refused native seeding'),
 }
 
 # Scalar fields of option classes that may differ from the default, with why. Anything else must be equal.

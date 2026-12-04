@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Changed result for requests that refused before (owner decision 2026-12-04):** when mapped-face seeding is proven
+  to have no solution, an explicit non-strict `native` request retries once with its planar faces released (recorded
+  in `hybrid_diagnostics["seeding_release"]`), and non-strict linear Automatic recovery tries `quad_first` instead
+  of continuing to its triangle recipe. Strict-method requests and direct `auto` hybrid calls still refuse.
 - Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
   no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
   "did not settle within N sweeps". The check runs only after the repair has given up; successful requests are
