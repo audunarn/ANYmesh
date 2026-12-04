@@ -224,18 +224,32 @@ def test_work_is_bounded_across_the_whole_call(monkeypatch):
 def test_one_pivot_cannot_exceed_the_budget(monkeypatch):
     from anymesher import _seeding_feasibility as module
 
-    spent = []
-    real = module._subtract
+    equations = [({v: 1 for v in range(20)}, -20) for _ in range(6)]
+    real_subtract, real_charge = module._subtract, module._Meter.charge
+    charged, eliminated, before_first = [0], [], []
 
-    def counting(target, source, factor):
-        spent.append(len(source))
-        real(target, source, factor)
+    def charge(meter, units):
+        real_charge(meter, units)
+        charged[0] += units
 
-    monkeypatch.setattr(module, "_subtract", counting)
-    monkeypatch.setattr(module, "_MAX_WORK", 120, raising=False)
-    equations = [({v: 1 for v in range(20)}, -20) for _ in range(20)]
+    def subtract(target, source, factor):
+        if not before_first:
+            before_first.append(charged[0])
+        eliminated.append(len(source))
+        real_subtract(target, source, factor)
+
+    monkeypatch.setattr(module._Meter, "charge", charge)
+    monkeypatch.setattr(module, "_subtract", subtract)
     module.contradictory_equations(equations)
-    assert sum(spent) <= 120
+    full = len(eliminated)
+    # Enough for the setup and the first eliminations of the first pivot only.
+    budget = before_first[0] + 2 * eliminated[0]
+    monkeypatch.setattr(module, "_MAX_WORK", budget)
+    charged[0] = 0
+    eliminated.clear()
+    assert module.contradictory_equations(equations) is None
+    assert 0 < len(eliminated) < min(full, 5)
+    assert charged[0] <= budget
 
 
 def test_exhaustion_while_trimming_keeps_the_answer_unknown(monkeypatch):
@@ -295,3 +309,22 @@ def test_non_integral_pins_still_poll_cancellation():
     with pytest.raises(Cancelled):
         solve_seeding(g, target_size=1.0, max_sweeps=0, cancellation_check=cancel,
                       overrides={edges[0]: np.float64(70), edges[1]: np.float64(70)})
+
+
+def test_early_return_polls_cancellation_on_the_way_out():
+    class Cancelled(Exception):
+        pass
+
+    polls = []
+
+    def cancel(stage):
+        if stage == "seeding feasibility":
+            polls.append(stage)
+            if len(polls) > 1:  # requested just after the first poll
+                raise Cancelled
+
+    g, edges = split_side_face()
+    with pytest.raises(Cancelled):
+        solve_seeding(g, target_size=1.0, max_sweeps=0, cancellation_check=cancel,
+                      overrides={edges[0]: 1.5})
+

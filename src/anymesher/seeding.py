@@ -605,6 +605,8 @@ def _refuse_if_infeasible(faces, union, counts, locked, cancellation_check) -> N
                         try:
                             constant += sign * operator.index(counts[root])
                         except TypeError:
+                            if check is not None:
+                                check()
                             return
                     else:
                         terms[root] = terms.get(root, 0) + sign

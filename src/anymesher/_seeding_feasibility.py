@@ -19,10 +19,14 @@ from typing import Callable, Dict, List, Mapping, Sequence, Tuple
 # One equation ``sum(coefficient * n[variable]) + constant == 0`` with ``n >= 1``.
 Equation = Tuple[Mapping[int, int], int]
 
-# Bounds on the failing path only.  One call may touch this many equation terms and
-# tableau entries in total, setup, every component and trimming included.  Running
-# out anywhere leaves the answer unknown.  It is a count, not a time, so the answer
-# is the same on every machine.
+# Work and cancellation contract (owner decision 2026-12-04), failing path only.
+# The budget and the polling cover the proof search: components, pivots and
+# trimming, counted in equation terms and tableau entries.  Running out anywhere in
+# it leaves the answer unknown.  It is a count, not a time, so the answer is the
+# same on every machine.  Cancellation is polled on entry and exit, before every
+# pivot and between rows; one row is not interrupted.  The caller's one linear pass
+# that writes down the equations is outside the budget (the repair that has just
+# given up made one such pass per sweep).
 _MAX_WORK = 1_000_000
 _POLL_EVERY = 256
 _MAX_FILTERED_ROWS = 64
