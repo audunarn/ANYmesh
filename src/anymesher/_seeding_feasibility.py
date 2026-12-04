@@ -19,8 +19,10 @@ from typing import Callable, Dict, List, Mapping, Sequence, Tuple
 # One equation ``sum(coefficient * n[variable]) + constant == 0`` with ``n >= 1``.
 Equation = Tuple[Mapping[int, int], int]
 
-# Bounds on the failing path only.  Exhausting either leaves the answer unknown.
-_MAX_PIVOTS = 20_000
+# Bounds on the failing path only.  One call may touch this many tableau rows and
+# entries in total, over every component and retry; running out leaves the answer
+# unknown.  It is a count, not a time, so the answer is the same on every machine.
+_MAX_WORK = 1_000_000
 _MAX_FILTERED_ROWS = 64
 
 
@@ -33,8 +35,9 @@ def contradictory_equations(
     more than ``_MAX_FILTERED_ROWS`` members.
     """
 
+    work = [_MAX_WORK]
     for component in _components(equations):
-        support = _certificate_support(equations, component, check)
+        support = _certificate_support(equations, component, check, work)
         if support is None:
             continue
         if len(support) <= _MAX_FILTERED_ROWS:
@@ -43,11 +46,15 @@ def contradictory_equations(
                 if index not in kept:
                     continue
                 trial = [item for item in kept if item != index]
-                smaller = _certificate_support(equations, trial, check)
+                smaller = _certificate_support(equations, trial, check, work)
                 if smaller is not None:
                     kept = list(smaller)
             support = tuple(kept)
+        if check is not None:
+            check()
         return tuple(sorted(support))
+    if check is not None:
+        check()
     return None
 
 
@@ -74,7 +81,7 @@ def _components(equations: Sequence[Equation]) -> List[List[int]]:
 
 def _certificate_support(
     equations: Sequence[Equation], indices: Sequence[int],
-    check: Callable[[], None] | None,
+    check: Callable[[], None] | None, work: List[int],
 ) -> Tuple[int, ...] | None:
     """Phase-one simplex with Bland's rule; return the proving rows."""
 
@@ -97,9 +104,13 @@ def _certificate_support(
         rhs.append(Fraction(sign * value))
     basis = [width + position for position in range(len(rows))]
 
-    for pivot_count in range(_MAX_PIVOTS):
-        if check is not None and pivot_count % 64 == 0:
+    while True:
+        if check is not None:
             check()
+        # Rows scanned by the ratio test and the elimination, plus the pricing.
+        work[0] -= 2 * len(rows) + len(cost)
+        if work[0] < 0:
+            return None
         entering = min((j for j, d in cost.items() if d < 0), default=None)
         if entering is None:
             break
@@ -118,11 +129,10 @@ def _certificate_support(
         for i, row in enumerate(rows):
             factor = row.get(entering)
             if i != leaving and factor:
+                work[0] -= len(pivot_row)
                 _subtract(row, pivot_row, factor)
                 rhs[i] -= factor * pivot_rhs
         _subtract(cost, pivot_row, cost[entering])
-    else:
-        return None
 
     # Dual of artificial i is 1 - reduced cost; undo the row sign and negate.
     weights = [

@@ -33,6 +33,7 @@ topologies are caught by a sweep cap rather than looping forever.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import operator
 from typing import Dict, Iterable, List, Mapping, Sequence
 
 import numpy as np
@@ -595,7 +596,12 @@ def _refuse_if_infeasible(faces, union, counts, locked, cancellation_check) -> N
                 for item in sides[index]:
                     root = union.find(item.edge)
                     if locked[root]:
-                        constant += sign * counts[root]
+                        # Exact integers: a NumPy pin must not wrap around, and a
+                        # non-integral one leaves the question unanswered.
+                        try:
+                            constant += sign * operator.index(counts[root])
+                        except TypeError:
+                            return
                     else:
                         terms[root] = terms.get(root, 0) + sign
             terms = {root: value for root, value in terms.items() if value}

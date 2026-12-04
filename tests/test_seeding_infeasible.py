@@ -6,6 +6,7 @@ import itertools
 import math
 import random
 
+import numpy as np
 import pytest
 
 from anygeometry.model import GeometryModel
@@ -164,3 +165,57 @@ def test_exhausted_but_unproven_refusal_is_unchanged(monkeypatch):
     monkeypatch.setattr(seeding_module, "contradictory_equations", lambda *a, **k: None)
     with pytest.raises(SeedingConflict, match="did not settle"):
         solve_seeding(slot_plate(), target_size=0.03)
+
+
+def split_side_face():
+    """A rectangle whose bottom side has two edges: n(top) = n(left half) + n(right half)."""
+    g = GeometryModel()
+    points = [g.add_point(x, y, 0.0) for x, y in ((0, 0), (1, 0), (2, 0), (2, 1), (0, 1))]
+    edges = [g.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])]
+    face = g.add_face(edges, surface=Plane((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+    loop = g.faces[face].loop
+    g.remove_face(face)
+    g.add_face_from_loop(loop, (0, 2, 3, 4), surface=Plane((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+    return g, edges
+
+
+def test_narrow_integer_pins_do_not_overflow_into_a_report():
+    g, edges = split_side_face()
+    pins = {edges[0]: np.int8(70), edges[1]: np.int8(70)}  # the top can take 140
+    with pytest.raises(SeedingConflict) as caught:
+        solve_seeding(g, target_size=1.0, overrides=pins, max_sweeps=0)
+    assert type(caught.value) is SeedingConflict
+
+
+def test_cancellation_during_the_last_pivot_is_seen():
+    from anymesher import _seeding_feasibility as module
+
+    class Cancelled(Exception):
+        pass
+
+    polls = []
+    equations = [({0: 1, 1: -1, 2: -1}, 0), ({1: 1, 0: -1, 3: -1}, 0)]
+    module.contradictory_equations(equations, check=lambda: polls.append(None))
+    for stop_at in range(1, len(polls) + 1):
+        seen = []
+
+        def check():
+            seen.append(None)
+            if len(seen) == stop_at:
+                raise Cancelled
+
+        with pytest.raises(Cancelled):
+            module.contradictory_equations(equations, check=check)
+    # one poll per pivot and one on the way out, not one per 64
+    assert len(polls) >= 4
+
+
+def test_work_is_bounded_across_the_whole_call(monkeypatch):
+    from anymesher import _seeding_feasibility as module
+
+    # Provably infeasible: n0 = ... = n40, with 3 at one end and 4 at the other.
+    equations = [({i: 1, i + 1: -1}, 0) for i in range(40)]
+    equations += [({40: 1}, -3), ({0: 1}, -4)]
+    assert module.contradictory_equations(equations) is not None
+    monkeypatch.setattr(module, "_MAX_WORK", 100, raising=False)
+    assert module.contradictory_equations(equations) is None
