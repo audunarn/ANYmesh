@@ -22,7 +22,8 @@ So Windows and macOS legs have 38, Ubuntu legs and `linux-wheel` 43. The failing
 `positive-planning` test means that job's caller planning qualification does
 **not** pass.
 
-These jobs run on dispatch, schedule and release tags. `smoke`, which runs on
+These jobs run on dispatch (not a diagnostic-only dispatch), schedule and
+release tags. `smoke`, which runs on
 pull requests and main pushes, does not run them. The list describes hosted CI,
 not a developer machine.
 
@@ -31,11 +32,12 @@ not a developer machine.
 - Dispatched full run 46950163752 on `594e6ae`, whose tree `1e0a62f` equals that
   of main `7539043`. `macos-3.11` and `macos-3.14` were cancelled in it.
 - Dispatched full run 47219130588 on `e24888c` (main `7539043` plus an unmerged
-  gate; no product code changes) measured those two legs: the same 38 ids.
+  gate; no product code changes) measured those two legs: the same 38 ids, plus
+  one test of the unmerged gate itself, which is not on main and not listed.
 
 ## Limits
 
-- Causes were not examined. A reason records the message first seen.
+- Causes were not examined. A reason records the message first seen, in some entries only an excerpt.
 - Entries are test ids, so a listed test that starts failing for another reason
   looks unchanged.
 - Intermittent failures are not listed.
