@@ -624,6 +624,9 @@ def generate_automatic_mesh_result(
                     "problem_element_ids": [],
                 })
                 fallback_recipe = _seeding_fallback_recipe(first)
+                if fallback_recipe.get("quality_options") is not None:
+                    # The caller's mapping may have changed since the request was made.
+                    fallback_recipe["quality_options"] = entry_quality["quality_options"]
                 pending = [("quad_first", fallback_recipe)]
                 continue
             if recipe is fallback_recipe:

@@ -311,3 +311,16 @@ def test_inspection_reason_is_the_quad_first_refusal(monkeypatch):
     selected = _automatic(slot_plate(), strategy="auto",
                           automation=MeshAutomationOptions(allow_inspection=True), **_refined())
     assert selected.attempts[-1]["reason"] == "quad-first admission refused"
+
+
+def test_the_fallback_is_judged_by_the_policy_given_at_entry():
+    policy = {"quality_policy": {"maximum_aspect_ratio": 1.01, "minimum_scaled_jacobian": 0.01,
+                                 "minimum_angle": 1.0, "maximum_angle": 179.0, "maximum_warpage": 1.0},
+              "max_element_growth": 100.0}
+
+    def loosen(phase):
+        policy["quality_policy"]["maximum_aspect_ratio"] = 100.0
+
+    with pytest.raises(Exception) as caught:
+        _automatic(slot_plate(), strategy="auto", quality_options=policy, cancellation_check=loosen, **_refined())
+    assert "quality policy failed" in f"{caught.value} {getattr(caught.value, '__notes__', '')}"
