@@ -8,15 +8,25 @@ of pitch ``target_size`` instead; the end cells absorb the remainder (0.35 to 1.
 pitches).  Faces whose two sides already end together are left exactly as they
 were.
 
-Contract for limits and cancellation:
+Contract for limits and cancellation (owner decision 2026-12-04: the same
+standard as the existing mesher, not stricter):
 
-* every pass here is linear or ``n log n`` in the boundary edges, stations and
-  ring points it is given (no pairwise scan);
+* on ordinary strips the ring passes cost no more than the seed and
+  triangulation steps around them;
 * no ring point is built for a strip over the seed's candidate budget;
 * ``cancellation_check`` is polled (phase ``quad-first:rings``) at least once
-  every ``_POLL`` items of each pass over domains, edges, stations or rings;
+  per face and per edge, not necessarily within one edge's or ring's loop;
 * the caller retries without rings at most once, and never over the caller's own
   error, a cancellation or a changed model.
+
+Known limits, accepted:
+
+1. the ring edge check is pairwise within one axial pitch (a shallow trim with
+   many boundary segments at one position);
+2. ring points use the seed's own inside-outline test, every point against every
+   segment, as the unringed lattice does;
+3. a plate shared by many differently directed strips is rescanned per axis;
+4. station generation and one ring's containment loop do not poll inside.
 """
 from __future__ import annotations
 
