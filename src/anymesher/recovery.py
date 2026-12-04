@@ -21,7 +21,8 @@ except ImportError:  # Older supported ANYgeometry builds predate schema 6.
 
 from .errors import MeshError, StructuredQualityRejected, NativeSurfaceUnsupported
 from .quad.validate import QuadQualityRejected
-from .hybrid import HybridMeshResult, generate_hybrid_mesh_result
+from .hybrid import (HybridMeshResult, _requested_quality, generate_hybrid_mesh_result,
+                     validate_mesh_quality)
 from .quality import verify_mesh_quality
 from .quad.front import FrontNoCandidate, FrontRejected
 from .quad.public_integration import QuadCapabilityMissing, QuadPublicUnsupported
@@ -454,6 +455,7 @@ def generate_automatic_mesh_result(
     admission_error: S3QualityError | None = None
     inspectable_result: HybridMeshResult | None = None
     inspectable_method: str | None = None
+    inspectable_recipe: Mapping[str, Any] | None = None
     inspection_reason: str | None = None
     if native_hint and _straight_sided_coons_faces(geometry, first.get("face_ids")):
         # The speculative recipe targets analytic trims and topology-backed sweeps.
@@ -499,6 +501,7 @@ def generate_automatic_mesh_result(
             if inspectable_result is None and isinstance(candidate, HybridMeshResult):
                 inspectable_result = candidate
                 inspectable_method = method
+                inspectable_recipe = recipe
             admission = getattr(error, "admission", None)
             failing_ids = (
                 [] if admission is None else [
@@ -552,6 +555,17 @@ def generate_automatic_mesh_result(
         candidate = inspectable_result
         if candidate is not None and inspectable_method is not None:
             method = inspectable_method
+        if candidate is not None and inspectable_recipe is not None:
+            # This mesh left its recipe by a refusal, before the final quality
+            # gate every completed or regenerated candidate passes.
+            check_budget("inspection candidate quality request")
+            try:
+                validate_mesh_quality(None, candidate.mesh, quality_options=_requested_quality(
+                    inspectable_recipe.get("quality_options"), inspectable_recipe.get("quad_options"),
+                    inspectable_recipe.get("structured_options")))
+            except MeshError as error:
+                first_recoverable.add_note(f"No inspection mesh was published: {error}")
+                raise first_recoverable
         if candidate is None:
             candidate_options = dict(recipe)
             candidate_options["qualified_s3"] = False
