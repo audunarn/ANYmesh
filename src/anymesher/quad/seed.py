@@ -17,6 +17,9 @@ from .rectangle_seed import rectangle_seed_data
 from .edge_aligned_seed import edge_aligned_seed_data
 from .ring_stations import ring_constraints, ring_interior_points
 
+_FINE_CANDIDATE_BUDGET = 250000
+
+
 def _project_boundary_station(domain, station):
     project = getattr(domain, "project_station", None)
     return project(station) if callable(project) else domain.project(station.position)
@@ -494,7 +497,7 @@ def _adaptive_interior_points(
     if not np.isfinite(fine_step) or fine_step <= 0.0:
         raise MeshError("adaptive seed size must be positive and finite")
     fine_counts = np.maximum(1, np.ceil(extent / fine_step).astype(int))
-    if int(fine_counts[0]) * int(fine_counts[1]) > 250000:
+    if int(fine_counts[0]) * int(fine_counts[1]) > _FINE_CANDIDATE_BUDGET:
         raise MeshError("adaptive seed exceeds fine candidate budget")
     accepted_uv: list[tuple[float, float]] = []
     accepted_xyz: list[tuple[np.ndarray, float]] = []
@@ -730,7 +733,8 @@ def build_planar_quad_seed(
         if layout_policy == "adaptive":
             ringed = ring_interior_points(
                 domain, registry, float(target_size),
-                lambda station: _project_boundary_station(domain, station))
+                lambda station: _project_boundary_station(domain, station),
+                outer, _FINE_CANDIDATE_BUDGET)
             interior = _adaptive_interior_points(
                 domain, outer, tuple(hole_polys), float(target_size), size_field,
                 cancellation_check,

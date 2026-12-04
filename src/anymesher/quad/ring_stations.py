@@ -165,7 +165,7 @@ def ring_station_parameters(geometry, domains, target_size, *, skip=()):
     return result
 
 
-def ring_interior_points(domain, registry, target_size, project):
+def ring_interior_points(domain, registry, target_size, project, outer, budget):
     """``(points, rings)`` of a ringed strip, or ``None`` when it carries none.
 
     ``project`` maps a boundary station to chart coordinates.  Points lie on the
@@ -179,6 +179,11 @@ def ring_interior_points(domain, registry, target_size, project):
     if not ringed:
         return None
     h = float(target_size)
+    # Over the seed's candidate budget: build nothing, the seed refuses it.
+    extent = np.ptp(np.asarray(outer, dtype=float), axis=0)
+    fine = np.maximum(1, np.ceil(extent / (h / 2.0)).astype(int))
+    if int(fine[0]) * int(fine[1]) > budget:
+        return None
     tolerance = 1.0e-6 * h
     chains = [np.asarray([project(station) for station in registry.chain(edge_id, forward)],
                          dtype=float) for edge_id, forward in ringed]

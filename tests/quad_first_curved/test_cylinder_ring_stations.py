@@ -272,3 +272,23 @@ def test_rings_reach_every_connected_plate():
     finally:
         BoundaryStationRegistry.for_domains = classmethod(saved)
     assert set(outer) <= seen[0].ring_edges
+
+
+def test_an_over_budget_strip_builds_no_ring_points(monkeypatch):
+    """Codex review: the ring grid was built before the seed budget refused it."""
+    import anymesher.quad.seed as seed
+
+    built = []
+    original = seed.ring_interior_points
+
+    def record(*args, **kwargs):
+        built.append(original(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(seed, "ring_interior_points", record)
+    g, faces, _ = strips(slope=0.5, count=1)
+    with pytest.raises(MeshError, match="fine candidate budget"):
+        generate_hybrid_mesh_result(
+            g, target_size=0.004, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
+            face_ids=tuple(faces))
+    assert built and all(value is None for value in built)
