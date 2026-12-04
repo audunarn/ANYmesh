@@ -112,19 +112,26 @@ _RECOVERABLE = (
 )
 
 
-def _entry_quality(recipe: Mapping[str, Any]) -> Any:
-    """The recipe's requested quality policy, copied before any mesher or callback runs."""
+def _entry_quality(options: Mapping[str, Any]) -> dict[str, Any]:
+    """The requested quality policies, copied before any mesher or callback runs."""
 
     from .structured import StructuredMeshingOptions
 
-    requested = _requested_quality(
-        recipe.get("quality_options"), recipe.get("quad_options"), recipe.get("structured_options"))
-    if requested is None:
-        return None
-    try:
-        return StructuredMeshingOptions.create(requested)
-    except Exception:  # invalid options are the mesher's to refuse, where it always did
-        return requested
+    copies = {}
+    for name in ("quality_options", "structured_options"):
+        value = options.get(name)
+        try:
+            copies[name] = None if value is None else StructuredMeshingOptions.create(value)
+        except Exception:  # invalid options are the mesher's to refuse, where it always did
+            copies[name] = value
+    return copies
+
+
+def _candidate_quality(entry: Mapping[str, Any], recipe: Mapping[str, Any]) -> Any:
+    """The policy the recipe's finished mesh must meet, as it was given at entry."""
+
+    given = {name: entry[name] if recipe.get(name) is not None else None for name in entry}
+    return _requested_quality(given["quality_options"], recipe.get("quad_options"), given["structured_options"])
 
 
 def _route_name(options: Mapping[str, Any]) -> str:
@@ -387,6 +394,7 @@ def generate_automatic_mesh_result(
         None if policy.max_seconds is None else monotonic() + policy.max_seconds
     )
 
+    entry_quality = _entry_quality(meshing_options)
     original_callback = meshing_options.get("cancellation_check")
     callback_error = None
     from anygeometry import is_cancellation_signal
@@ -430,8 +438,6 @@ def generate_automatic_mesh_result(
                         if method == 'native' else (method, recipe)
                         for method, recipe in recipes)
     attempts: list[Mapping[str, object]] = []
-    entry_quality = {id(recipe): _entry_quality(recipe)
-                     for _method, recipe in (*original_recipes, *recipes)}
     # Speculative explicit quad-first attempt (owner decision R1, 2026-11-29). When the
     # analytic-trim hint put an executable quad-first request (quad_options given)
     # behind its native recipe, that request is attempted once first. On success it is
@@ -569,21 +575,10 @@ def generate_automatic_mesh_result(
         # inspection artifact. This path is deliberately last, not a fallback
         # solver route.
         method, recipe = recipes[0]
+        candidate_recipe = recipe if inspectable_recipe is None or inspectable_result is None else inspectable_recipe
         candidate = inspectable_result
         if candidate is not None and inspectable_method is not None:
             method = inspectable_method
-        if candidate is not None and inspectable_recipe is not None:
-            # This mesh left its recipe by a refusal, before the final quality
-            # gate every completed or regenerated candidate passes.
-            try:
-                validate_mesh_quality(
-                    None, candidate.mesh, quality_options=entry_quality[id(inspectable_recipe)])
-                check_budget("inspection candidate quality", invoke_callback=False)
-            except MeshError as error:
-                if not getattr(error, "_requested_quality_rejection", False):
-                    raise
-                first_recoverable.add_note(f"No inspection mesh was published: {error}")
-                raise first_recoverable
         if candidate is None:
             candidate_options = dict(recipe)
             candidate_options["qualified_s3"] = False
@@ -602,6 +597,17 @@ def generate_automatic_mesh_result(
                 raise first_recoverable
         if candidate is not None:
             check_budget("inspection publication start", invoke_callback=False)
+            # A carried mesh left its recipe by a refusal, before the final
+            # quality gate; every candidate is held to the request as given.
+            try:
+                validate_mesh_quality(
+                    None, candidate.mesh, quality_options=_candidate_quality(entry_quality, candidate_recipe))
+            except MeshError as error:
+                if not getattr(error, "_requested_quality_rejection", False):
+                    raise
+                check_budget("inspection publication start", invoke_callback=False)
+                first_recoverable.add_note(f"No inspection mesh was published: {error}")
+                raise first_recoverable
             quality = verify_mesh_quality(candidate.mesh)
             check_budget("inspection quality complete", invoke_callback=False)
             attempts.append({
