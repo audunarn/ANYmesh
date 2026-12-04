@@ -275,3 +275,17 @@ def test_product_style_controls_still_fall_back():
 def test_judging_the_request_never_raises(extra):
     # An invalid control keeps the mesher's own refusal, raised where it always was.
     assert recovery_module._seeding_fallback_applies({"strategy": "auto", **extra}) is False
+
+
+@pytest.mark.parametrize("backend", ["native", "cpp", object()], ids=["native", "cpp", "adapter"])
+def test_a_required_backend_keeps_refusing(backend):
+    request = {"strategy": "auto", "structural_preparation": NO_CONNECTIONS}
+    assert recovery_module._seeding_fallback_applies(request)
+    assert not recovery_module._seeding_fallback_applies({**request, "native_backend": backend})
+
+
+@pytest.mark.parametrize("backend", [None, "auto", "python", " Python "])
+def test_the_product_backends_fall_back(backend):
+    assert recovery_module._seeding_fallback_applies(
+        {"strategy": "auto", "structural_preparation": NO_CONNECTIONS, "native_backend": backend,
+         "layout_policy": "existing"})

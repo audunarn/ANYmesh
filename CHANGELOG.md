@@ -10,7 +10,8 @@
   none) and holds no one-shot values. Like the existing recovery routes it drops `structured_options`; an explicit
   `quality_options` still applies. A request with any control quad-first would not
   honour (strict certification, audit policy, change set, supplied seeding, non-default native options,
-  `recombine=False`) keeps the refusal.
+  `recombine=False`, a native backend other than `auto`/`python`) keeps the refusal.
+  Automatic's `layout_policy="existing"` counts as no choice: the fallback uses quad-first's adaptive layout.
 - Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
   no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
   "did not settle within N sweeps". The check runs only after the repair has given up; successful requests are

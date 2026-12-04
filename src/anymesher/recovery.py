@@ -149,11 +149,14 @@ def _requested_route(options: Mapping[str, Any]) -> str:
 
 # Request controls the quad-first recipe honours, or that carry no result contract.
 # ``structured_options`` and ``_native_surface_options`` are dropped, as by every
-# other recovery recipe; ``native_backend`` is replaced by the quad route's own.
+# other recovery recipe.  Owner decision 2026-12-04: Automatic's
+# ``layout_policy="existing"`` is no choice, so quad-first takes its adaptive
+# layout; and the fallback runs only where no native backend is required, because
+# quad-first uses the Python one.
 # Any control not listed or judged below keeps the refusal.
 _FALLBACK_NEUTRAL = frozenset({
     "target_size", "strategy", "overrides", "beam_edges", "beam_offsets", "member_ids",
-    "face_ids", "refinements", "order", "native_backend", "quality_options",
+    "face_ids", "refinements", "order", "quality_options",
     "structural_preparation", "qualified_s3", "overlap_policy", "mutation_policy",
     "cancellation_check", "structured_options", "_native_surface_options",
     "quad_t3_minimum_angle", "quad_t3_angle_action",
@@ -185,6 +188,8 @@ def _quad_first_honours(first: Mapping[str, Any]) -> bool:
                                             in ("none", "interactive"),
         "recombine": lambda value: value is True,
         "layout_policy": lambda value: value in (None, "existing"),
+        "native_backend": lambda value: value is None or (
+            isinstance(value, str) and value.strip().lower() in ("auto", "python")),
         "native_options": lambda value: NativeMeshingOptions.coerce(value) == NativeMeshingOptions.coerce(None),
     }
     for name, value in first.items():
