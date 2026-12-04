@@ -525,7 +525,8 @@ def generate_automatic_mesh_result(
         for _method, recipe in recipes:
             if _requested_route(recipe) == "native":
                 recipe["_release_planar_on_infeasible"] = False
-    seeding_fallback_allowed = not policy.strict_method and _seeding_fallback_applies(first)
+    # Judged on the caller's own values: ``first`` already holds face_ids as a tuple.
+    seeding_fallback_allowed = not policy.strict_method and _seeding_fallback_applies(meshing_options)
     seeding_refusal: Exception | None = None
     fallback_recipe: dict[str, Any] | None = None
     speculate = _speculates_explicit_quad_first(policy, first, original_recipes, recipes)
@@ -754,7 +755,8 @@ def generate_automatic_mesh_result(
                 )),
                 "quality_warnings": list(quality.warnings),
                 "reason": (
-                    str(admission_error) if admission_error is not None
+                    attempts[-1]["reason"] if fallback_recipe is not None
+                    else str(admission_error) if admission_error is not None
                     else inspection_reason
                 ),
             })

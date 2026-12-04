@@ -289,3 +289,25 @@ def test_the_product_backends_fall_back(backend):
     assert recovery_module._seeding_fallback_applies(
         {"strategy": "auto", "structural_preparation": NO_CONNECTIONS, "native_backend": backend,
          "layout_policy": "existing"})
+
+
+def test_a_one_shot_face_selector_keeps_refusing():
+    g = slot_plate()
+    with pytest.raises((SeedingConflict, MeshError)) as caught:
+        _automatic(g, strategy="auto", face_ids=iter(tuple(g.faces)), **_refined())
+    assert _infeasible(caught.value)
+
+
+def test_inspection_reason_is_the_quad_first_refusal(monkeypatch):
+    real = recovery_module.generate_hybrid_mesh_result
+
+    def refuse(geometry, **options):
+        if options.get("quad_options") is not None and options.get("qualified_s3", True):
+            error = recovery_module.S3QualityError("quad-first admission refused")
+            raise error
+        return real(geometry, **options)
+
+    monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", refuse)
+    selected = _automatic(slot_plate(), strategy="auto",
+                          automation=MeshAutomationOptions(allow_inspection=True), **_refined())
+    assert selected.attempts[-1]["reason"] == "quad-first admission refused"
