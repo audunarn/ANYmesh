@@ -115,3 +115,56 @@ def test_a_ringed_quality_rejection_falls_back_to_the_unringed_mesh(monkeypatch)
     result = mesh(g, faces)
     assert result.hybrid_diagnostics["ring_stations_fallback"].startswith("forced")
     assert quality(result)[0] < 0.5
+
+
+def test_a_ring_never_crosses_an_inward_dipping_trim():
+    """Codex review: the z = 4 ring left the face and the seed refused."""
+    theta, phase, amplitude, centre = 1.4 / RADIUS, 0.1, 100.0, 103.9
+    g = GeometryModel()
+    bottom = [g.add_point(RADIUS * math.cos(a), RADIUS * math.sin(a), 0.0) for a in (0.0, theta)]
+    top = [g.add_point(RADIUS * math.cos(a), RADIUS * math.sin(a),
+                       centre - amplitude * math.cos(a - phase)) for a in (0.0, theta)]
+    lines = [g.add_line(b, t) for b, t in zip(bottom, top)]
+    low = g.add_curve(bottom[0], bottom[1], EllipticArc(
+        (0, 0, 0), (RADIUS, 0, 0), (0, RADIUS, 0), 0.0, theta))
+    high = g.add_curve(top[1], top[0], EllipticArc(
+        (0, 0, centre), (RADIUS, 0, -amplitude * math.cos(phase)),
+        (0, RADIUS, -amplitude * math.sin(phase)), theta, -theta))
+    face = g.add_face((low, lines[1], high, lines[0]), corners=(0, 1, 2, 3), surface=Cylinder(
+        (0, 0, -1), (0, 0, 1), (1, 0, 0), RADIUS, 120, start_angle=-0.1, sweep_angle=1.0))
+    g.add_sheet((face,))
+    result = generate_hybrid_mesh_result(
+        g, target_size=1.0, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
+        face_ids=(face,)).mesh
+    assert result.quads
+
+
+def test_a_hole_does_not_switch_rings_on_for_a_square_ended_face():
+    """Codex review: the hole's interval was compared with the outer sides."""
+    import runpy
+    from pathlib import Path
+
+    from anymesher.quad.domain import CylindricalQuadDomain
+    from anymesher.quad import ring_stations
+
+    helpers = runpy.run_path(str(Path(__file__).parents[1]
+                                 / "test_cylinder_support_frame_parameterization.py"))
+    model, face = helpers["_rect_patch"](
+        False, sweep=0.4, z1=3.2, hole=((0.42, 0.56), (1.1, 1.9)))
+    seen = []
+    original = ring_stations.ring_station_parameters
+
+    def record(*args, **kwargs):
+        seen.append(original(*args, **kwargs))
+        return seen[-1]
+
+    import anymesher.quad.boundary as boundary
+    saved = boundary.ring_station_parameters
+    boundary.ring_station_parameters = record
+    try:
+        generate_hybrid_mesh_result(
+            model, target_size=SIZE, quad_options=QuadMeshingOptions(),
+            layout_policy="adaptive", face_ids=(face,))
+    finally:
+        boundary.ring_station_parameters = saved
+    assert seen == [{}]

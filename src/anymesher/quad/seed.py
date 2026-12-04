@@ -737,7 +737,7 @@ def build_planar_quad_seed(
                 ring_points=None if ringed is None else ringed[0],
             )
             if ringed is not None:
-                constraints = ring_constraints(ringed[1], interior)
+                constraints = ring_constraints(ringed[1], interior, outer)
         else:
             interior = _interior_lattice(domain, outer, tuple(hole_polys), float(target_size),
                                          size_field, coarse_points=station_lattice)

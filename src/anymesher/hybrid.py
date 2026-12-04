@@ -5270,8 +5270,8 @@ def _annotate_quad_face_refusal(error: MeshError, context: _QuadFaceRefusalConte
 def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMeshResult":
     """Run :func:`_quad_first_execute_faces`; a refusal inside one face's stage records that face.
 
-    Ring stations never add a refusal: when a ringed mesh fails the quality
-    gate, the whole call is repeated without rings and says so.
+    Ring stations never add a refusal: when a ringed attempt is refused, the
+    whole call is repeated without rings and says so.
     """
     check = options.get("cancellation_check")
     fallback = None
@@ -5283,13 +5283,11 @@ def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMe
             result = _quad_first_execute_faces(
                 geometry, _refusal_context=context,
                 _ring_stations=fallback is None, **options)
-        except QuadQualityRejected as error:
+        except MeshError as error:
+            # Cancellation is the caller's own and is never retried.
             if context.ringed and not context.owns(error):
                 fallback = str(error)
                 continue
-            _annotate_quad_face_refusal(error, context)
-            raise
-        except MeshError as error:
             _annotate_quad_face_refusal(error, context)
             raise
         if fallback is not None:

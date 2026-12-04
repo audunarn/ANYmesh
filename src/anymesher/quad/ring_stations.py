@@ -16,6 +16,7 @@ import numpy as np
 from anygeometry.curves import Straight
 from anygeometry.surfaces import Cylinder
 
+from ..triangulation import orient2d
 from .domain import CylindricalQuadDomain
 
 _PARALLEL = 1.0e-9
@@ -100,8 +101,11 @@ def ring_station_parameters(geometry, domains, target_size, *, skip=()):
         for edge_id in edges:
             direction.setdefault(edge_id, axis)
             parent[root(edge_id)] = root(edges[0])
-        if _sides_end_apart(geometry, edges, axis, tolerance):
-            trimmed.add(edges[0])
+        # Only the outer loop says how the face ends; a hole must not.
+        outer = {int(edge_id) for edge_id, _ in domain.edge_uses}
+        sides = [edge_id for edge_id in edges if edge_id in outer]
+        if sides and _sides_end_apart(geometry, sides, axis, tolerance):
+            trimmed.add(sides[0])
     if not trimmed:
         return {}
     # A plate on a generator line (a longitudinal web) carries the same rings on
@@ -197,13 +201,33 @@ def ring_interior_points(domain, registry, target_size, project):
     return points, tuple(rings)
 
 
-def ring_constraints(rings, interior):
+def _inside(ring, outer):
+    """True when no segment of ``ring`` leaves the face outline ``outer``."""
+    for i in range(len(ring) - 1):
+        a, b = ring[i], ring[i + 1]
+        for j in range(len(outer)):
+            c, d = outer[j], outer[(j + 1) % len(outer)]
+            if (orient2d(a, b, c) * orient2d(a, b, d) < 0.0
+                    and orient2d(c, d, a) * orient2d(c, d, b) < 0.0):
+                return False
+        x, y = 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])
+        winding = sum(
+            (p[1] > y) != (q[1] > y) and x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])
+            for p, q in zip(outer, (*outer[1:], outer[0])))
+        if not winding % 2:
+            return False
+    return True
+
+
+def ring_constraints(rings, interior, outer):
     """Mandatory cross edges of every ring whose seed points were all accepted.
 
     Without them the front may pair triangles across a ring and lean a whole
     column of quads by one cell.
     """
     accepted = {(float(row[0]), float(row[1])) for row in interior}
+    outline = tuple((float(row[0]), float(row[1])) for row in outer)
     return tuple(np.asarray((ring[i], ring[i + 1]), dtype=float)
-                 for ring in rings if all(point in accepted for point in ring[1:-1])
+                 for ring in rings
+                 if all(point in accepted for point in ring[1:-1]) and _inside(ring, outline)
                  for i in range(len(ring) - 1))
