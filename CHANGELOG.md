@@ -12,6 +12,10 @@
   honour (strict certification, audit policy, change set, supplied seeding, non-default native options,
   `recombine=False`, a native backend other than `auto`/`python`) keeps the refusal.
   So does any request value that is not an exact built-in type or a library option class (NumPy values included).
+  - **Known limits (owner accepted 2026-12-04).** With cylinder ring stations, the ringed attempt is retried without rings
+    only before the final quality gate, so the fallback can refuse a requested quality policy that the unringed mesh would
+    meet (follow-up: move the ring retry past that gate). Library option objects are trusted as built: the value check does
+    not look inside them, and a `quality_options` mapping holding a `MeshQualityPolicy` keeps the refusal.
   Automatic's `layout_policy="existing"` counts as no choice: the fallback uses quad-first's adaptive layout.
 - Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
   no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
