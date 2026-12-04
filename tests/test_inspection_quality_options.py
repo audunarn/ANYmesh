@@ -113,3 +113,41 @@ def test_policy_loosened_by_the_first_callback_still_counts(refused_repair, opti
 
     with pytest.raises(S3QualityError):
         _request(cancellation_check=loosen, **{option: policy})
+
+
+def test_deadline_wins_in_the_regeneration_path(monkeypatch):
+    import anymesher.recovery as recovery_module
+
+    clock = [0.0]
+    monkeypatch.setattr(recovery_module, "monotonic", lambda: clock[0])
+    g = GeometryModel()
+    points = [g.add_point(x, y, 0.0) for x, y in ((0, 0), (1.0, 0), (1.0, 0.10))]
+    edges = [g.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])]
+    g.add_face(edges, surface=Plane((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.10, 0.0)))
+
+    def late(phase):
+        if phase == "mesh quality validation complete":
+            clock[0] = 100.0
+
+    with pytest.raises(MeshRecoveryIncomplete):
+        generate_automatic_mesh_result(
+            g, target_size=1.0, strategy="native", recombine=False, native_backend="python", qualified_s3=True,
+            quality_options=STRICT, cancellation_check=late,
+            automation=MeshAutomationOptions(allow_inspection=True, max_seconds=50.0))
+
+
+def test_certificate_fallback_is_judged_by_its_own_recipe(monkeypatch):
+    import anymesher.recovery as recovery_module
+
+    real = recovery_module.generate_hybrid_mesh_result
+
+    def route(geometry, **options):
+        if options.get("quad_options") is not None:
+            raise recovery_module.QuadPublicUnsupported("quad refused")
+        return real(geometry, **dict(options, qualified_s3=False))
+
+    monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", route)
+    monkeypatch.setattr(recovery_module, "_missing_extruded_quadratic_certificate", lambda *a: True)
+    # The structured policy belongs to the quad request; the auto recipe asks for none.
+    result = _request(structured_options=STRICT)
+    assert (result.status, result.selected_method) == ("inspection_only", "auto")

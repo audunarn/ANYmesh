@@ -557,6 +557,7 @@ def generate_automatic_mesh_result(
             if inspectable_result is None:
                 inspectable_result = result
                 inspectable_method = method
+                inspectable_recipe = recipe
                 inspection_reason = reason
             if first_recoverable is None:
                 first_recoverable = MeshError(reason)
@@ -593,6 +594,7 @@ def generate_automatic_mesh_result(
             except MeshError as error:
                 if not getattr(error, "_requested_quality_rejection", False):
                     raise
+                check_budget("inspection candidate complete", invoke_callback=False)
                 first_recoverable.add_note(f"No inspection mesh was published: {error}")
                 raise first_recoverable
         if candidate is not None:
