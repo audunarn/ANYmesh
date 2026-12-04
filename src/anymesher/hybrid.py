@@ -5174,11 +5174,12 @@ class _QuadFaceRefusalContext:
     raised during the call, so caller-owned exceptions are never annotated.
     """
 
-    __slots__ = ("domain", "raised")
+    __slots__ = ("domain", "raised", "ringed")
 
     def __init__(self) -> None:
         self.domain: Any = None
         self.raised: list[BaseException] = []
+        self.ringed = False
 
     def owns(self, error: BaseException) -> bool:
         """Whether ``error`` (or an exception it was raised from) came from the caller's callback.
@@ -5267,15 +5268,37 @@ def _annotate_quad_face_refusal(error: MeshError, context: _QuadFaceRefusalConte
 
 
 def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMeshResult":
-    """Run :func:`_quad_first_execute_faces`; a refusal inside one face's stage records that face."""
-    context = _QuadFaceRefusalContext()
-    if options.get("cancellation_check") is not None:
-        options["cancellation_check"] = context.track(options["cancellation_check"])
-    try:
-        return _quad_first_execute_faces(geometry, _refusal_context=context, **options)
-    except MeshError as error:
-        _annotate_quad_face_refusal(error, context)
-        raise
+    """Run :func:`_quad_first_execute_faces`; a refusal inside one face's stage records that face.
+
+    Ring stations never add a refusal: when a ringed attempt is refused, the
+    whole call is repeated without rings and says so.
+    """
+    check = options.get("cancellation_check")
+    # Off when another route or a member rebuilds a shared line from its count.
+    allow_rings = options.pop("allow_rings", True)
+    fallback = None
+    owner = (str(geometry.model_id), int(geometry.revision))
+    while True:
+        context = _QuadFaceRefusalContext()
+        if check is not None:
+            options["cancellation_check"] = context.track(check)
+        try:
+            result = _quad_first_execute_faces(
+                geometry, _refusal_context=context,
+                _ring_stations=allow_rings and fallback is None, **options)
+        except MeshError as error:
+            # Never retry the caller's own error or cancellation, nor over a
+            # model that changed: the retry would hide the refusal.
+            if (context.ringed and not context.owns(error)
+                    and not _is_stage_cancellation(error)
+                    and (str(geometry.model_id), int(geometry.revision)) == owner):
+                fallback = str(error)
+                continue
+            _annotate_quad_face_refusal(error, context)
+            raise
+        if fallback is not None:
+            result.mesh.hybrid_diagnostics["ring_stations_fallback"] = fallback
+        return result
 
 
 def _quad_first_execute_faces(
@@ -5298,6 +5321,7 @@ def _quad_first_execute_faces(
     smart_mapped: "Any | None" = None,
     context_faces: "Sequence[int] | None" = None,
     _refusal_context: _QuadFaceRefusalContext | None = None,
+    _ring_stations: bool = True,
 ) -> "HybridMeshResult":
     """Execute the genuine PQ-M1 target-size planar quad route.
 
@@ -5421,7 +5445,11 @@ def _quad_first_execute_faces(
         _canonical_stations=_canonical_stations,
         _independent_refined_counts=not quad_size_field.is_uniform,
         _adaptive_independent_counts=layout_policy == "adaptive",
+        _ring_stations=_ring_stations and smart_mapped is None,
+        _cancellation_check=cancellation_check,
     )
+    if _refusal_context is not None:
+        _refusal_context.ringed = bool(registry.ring_edges)
     if smart_mapped is not None:
         smart_mapped.record_boundary_divisions(registry)
 
@@ -6906,6 +6934,7 @@ def generate_hybrid_mesh_result(
             t3_angle_action=quad_t3_angle_action,
             first_node_id=1 if source_beams else 0,
             cancellation_check=cancellation_check,
+            allow_rings=False,
         )
         _check_cancellation(cancellation_check, "quad-mixed:legacy")
         legacy_result = generate_hybrid_mesh_result(
@@ -6990,6 +7019,7 @@ def generate_hybrid_mesh_result(
             first_node_id=1 if source_beams else 0,
             cancellation_check=cancellation_check,
             smart_mapped=smart_mapped_run,
+            allow_rings=not source_beams,
         )
         if not source_beams:
             if qualified_s3:

@@ -14,6 +14,7 @@ from ..seeding import (
     edge_demand, edge_distribution, solve_seeding,
 )
 from .domain import CylindricalQuadDomain, PlanarQuadDomain, Vec3
+from .ring_stations import ring_station_parameters
 
 @dataclass(frozen=True, order=True)
 class BoundaryStationKey:
@@ -36,6 +37,8 @@ class BoundaryStationRegistry:
     target_size: float
     divisions: Mapping[int, int]
     chains: Mapping[int, tuple[BoundaryStation, ...]]
+    # Edges whose stations lie on the shared rings of trimmed cylinder faces.
+    ring_edges: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "divisions", MappingProxyType(dict(self.divisions)))
@@ -53,6 +56,8 @@ class BoundaryStationRegistry:
         _canonical_stations: Mapping[int, Sequence[float]] | None = None,
         _independent_refined_counts: bool = False,
         _adaptive_independent_counts: bool = False,
+        _ring_stations: bool = True,
+        _cancellation_check=None,
     ) -> "BoundaryStationRegistry":
         domains = tuple(domains)
         if not domains:
@@ -114,6 +119,7 @@ class BoundaryStationRegistry:
             demand = edge_demand(geometry, edge_id, field)
             if 1e-12 < demand-floor(demand) <= 0.1:
                 curved_minimums[edge_id] = ceil(demand - 1e-12)
+        ring_edges: frozenset[int] = frozenset()
         if _adaptive_independent_counts:
             # Irregular quad fronts do not require opposite mapped sides to
             # carry equal counts. Size each source edge in physical units and
@@ -124,6 +130,13 @@ class BoundaryStationRegistry:
                 for edge_id in edge_ids
             }
             counts.update({edge_id: int(count) for edge_id, count in selected_overrides.items()})
+            if _ring_stations and field.is_uniform:
+                rings = ring_station_parameters(
+                    geometry, domains, float(target_size),
+                    skip=frozenset(selected_overrides) | frozenset(canonical_stations),
+                    cancellation_check=_cancellation_check)
+                canonical_stations.update(rings)
+                ring_edges = frozenset(rings)
         elif _independent_refined_counts and not field.is_uniform:
             # The quad-first seed can transition between unequal opposite
             # boundary counts. Mapped-face equalities otherwise carry a local
@@ -200,7 +213,7 @@ class BoundaryStationRegistry:
             chains[edge_id] = tuple(stations)
         result = cls(
             str(geometry.model_id), int(geometry.revision), float(target_size),
-            {eid: int(counts[eid]) for eid in edge_ids}, chains,
+            {eid: int(counts[eid]) for eid in edge_ids}, chains, ring_edges,
         )
         for domain in domains:
             domain.assert_current(geometry)
