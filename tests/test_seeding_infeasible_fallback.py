@@ -167,9 +167,11 @@ def _refuse_quad_admission(monkeypatch, on_retry=None):
     monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", refuse)
 
 
-def test_failed_inspection_retry_keeps_the_proof(monkeypatch):
-    _refuse_quad_admission(monkeypatch, on_retry=MeshError("quality gate"))
-    with pytest.raises(MeshError, match="quality gate") as caught:
+@pytest.mark.parametrize("failure", [MeshError("retry refused"), SeedingConflict("retry refused")],
+                         ids=["mesh-error", "seeding-conflict"])
+def test_failed_inspection_retry_keeps_the_proof(monkeypatch, failure):
+    _refuse_quad_admission(monkeypatch, on_retry=failure)
+    with pytest.raises(type(failure), match="retry refused") as caught:
         _automatic(slot_plate(), strategy="auto",
                    automation=MeshAutomationOptions(allow_inspection=True), **_refined())
     assert "no solution" in " ".join(getattr(caught.value, "__notes__", ()))
@@ -192,3 +194,15 @@ def test_inspection_record_keeps_the_quad_first_elements(monkeypatch):
     selected = _automatic(slot_plate(), strategy="auto",
                           automation=MeshAutomationOptions(allow_inspection=True), **_refined())
     assert 1 in selected.attempts[-1]["problem_element_ids"]
+
+
+@pytest.mark.parametrize("spelling", [" NATIVE ", "Native"])
+def test_strict_method_holds_for_any_spelling(spelling):
+    with pytest.raises((SeedingConflict, MeshError)) as caught:
+        generate_automatic_mesh_result(
+            slot_plate(), strategy=spelling, automation=MeshAutomationOptions(strict_method=True), **_refined())
+    assert _infeasible(caught.value)
+
+
+def test_automatic_spelling_still_falls_back():
+    assert _automatic(slot_plate(), strategy=" AUTO ", **_refined()).selected_method == "quad_first"

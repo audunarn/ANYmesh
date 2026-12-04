@@ -141,12 +141,18 @@ def _seeding_infeasibility(error: BaseException) -> bool:
     return isinstance(error, SeedingInfeasible) or isinstance(error.__cause__, SeedingInfeasible)
 
 
+def _requested_route(options: Mapping[str, Any]) -> str:
+    """``_route_name`` spelled as the hybrid mesher reads it (it ignores case and blanks)."""
+
+    return _route_name(options).strip().lower()
+
+
 def _seeding_fallback_applies(first: Mapping[str, Any]) -> bool:
     """Whether Automatic may hand this request to quad_first without losing part of it."""
 
     from .preparation import StructuralPreparationOptions
 
-    if _route_name(first) != "auto" or first.get("order", "linear") != "linear":
+    if _requested_route(first) != "auto" or first.get("order", "linear") != "linear":
         return False
     # A one-shot value is used up by the first attempt.
     if not all(isinstance(value, set) or _plain_request_value(value) for value in first.values()):
@@ -472,9 +478,9 @@ def generate_automatic_mesh_result(
         recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
     # Only an explicit, non-strict native request may drop mapped equations; a
     # native recipe inside another request's chain keeps refusing.
-    if policy.strict_method or _route_name(first) != "native":
+    if policy.strict_method or _requested_route(first) != "native":
         for _method, recipe in recipes:
-            if recipe.get("strategy") == "native" and recipe.get("quad_options") is None:
+            if _requested_route(recipe) == "native":
                 recipe["_release_planar_on_infeasible"] = False
     seeding_fallback_allowed = not policy.strict_method and _seeding_fallback_applies(first)
     seeding_refusal: Exception | None = None
@@ -671,7 +677,7 @@ def generate_automatic_mesh_result(
                 check_budget("inspection candidate complete", invoke_callback=False)
             except _RECOVERABLE:
                 candidate = None
-            except MeshError as error:
+            except (MeshError, SeedingConflict) as error:
                 if getattr(error, "_requested_quality_rejection", False):
                     check_budget("inspection candidate complete", invoke_callback=False)
                     refusal = seeding_refusal or first_recoverable
