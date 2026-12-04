@@ -207,12 +207,16 @@ def test_full_matrix_and_immutable_owner_pin_are_preserved():
     assert '--basetemp=ci-pytest-temp' in blocks['pytest']
     # The full profile runs the whole suite and lists failed ids per leg (owner standing approval 2026-11-26).
     assert '--maxfail' not in blocks['pytest'] and '--maxfail' not in blocks['wheel-full-linux']
-    assert_whole_suite_reported(blocks['pytest'], 'python -m pytest --durations=25 --junitxml=mesh-results.xml '
+    assert_whole_suite_reported(blocks['pytest'], 'python -B tools/known_failures.py run '
+                                '--job ${{ matrix.os }}-${{ matrix.python-version }} --junit mesh-results.xml -- '
+                                'python -m pytest --durations=25 --junitxml=mesh-results.xml '
                                 '--basetemp=ci-pytest-temp --continue-on-collection-errors',
                                 'mesh-results.xml', 'failed-test-ids.txt')
     assert 'ci-pytest-temp/test_work_bearing_quadratic_tr*/trial.json' in blocks['pytest']
     assert '--junitxml=installed-mesh-results.xml --basetemp=installed-ci-pytest-temp' in blocks['wheel-full-linux']
-    assert_whole_suite_reported(blocks['wheel-full-linux'], 'python -I -B -m pytest -p no:cacheprovider -o pythonpath= '
+    assert_whole_suite_reported(blocks['wheel-full-linux'], 'python -B tools/known_failures.py run '
+                                '--job linux-wheel --junit installed-mesh-results.xml -- '
+                                'python -I -B -m pytest -p no:cacheprovider -o pythonpath= '
                                 '--confcutdir=tests --import-mode=importlib tests --durations=25 '
                                 '--junitxml=installed-mesh-results.xml --basetemp=installed-ci-pytest-temp '
                                 '--continue-on-collection-errors', 'installed-mesh-results.xml',
@@ -239,6 +243,12 @@ def test_required_caller_lane_builds_only_geometry_planning_helper_and_pins_prof
                   'test_mesh_caller_ci_contract.py --verify-positive caller-planning-positive.xml'):
         assert value in block
     assert 'ANYGEOMETRY_ACCELERATE' not in block
+    listed=steps(block)
+    gated=[step for step in listed if 'tools/known_failures.py run' in step]
+    assert len(gated)==1 and 'id: suite' in gated[0] and '--job positive-planning' in gated[0]
+    verify=[step for step in listed if '--verify-positive' in step]
+    assert len(verify)==1 and "if: steps.suite.outputs.known != '1'" in verify[0]
+    assert 'continue-on-error' not in block
 
 
 @pytest.mark.parametrize('qualified,required',[(False,False),(False,True),(True,False),(True,True)])
