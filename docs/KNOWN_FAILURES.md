@@ -89,5 +89,7 @@ the `--status` given to it.
 `1e0a62f` equals that of main `7539043`): 38 on every platform that ran, 5 more
 (`tests/test_workflow2_process_supervisor.py`) on Linux and the installed wheel,
 and 1 in `positive-planning`. `macos-3.11` and `macos-3.14` were cancelled in
-that run; their entries assume the same 38 as `macos-3.12`/`3.13` until a run
-shows otherwise.
+that run. The dispatched run 47219130588 on the branch (`e24888c`) measured
+them: both fail the same 38 ids, and every other job matched the list. Its only
+other failure in the 13 full-suite legs was a test of the gate itself, which
+assumed the JUnit counts of pytest 9.0.3 (CI installs 9.2.0).

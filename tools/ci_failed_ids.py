@@ -65,19 +65,20 @@ def failed_ids(report: Path) -> list[str]:
     total = 0
     for suite in suites:
         cases = suite.findall('testcase')
-        # A test that fails and then errors in teardown has two rows, which pytest
-        # counts as one test.
+        # A test that fails and then errors in teardown has two rows. Some pytest
+        # releases (9.0.3) declare them as one test, others (9.2.0) as two.
         kinds = {}
         for case in cases:
             kinds.setdefault((case.get('classname'), case.get('name')), []).append(
                 (case.find('failure') is not None, case.find('error') is not None))
         doubled = sum(sorted(rows) == [(False, True), (True, False)] for rows in kinds.values())
-        counted = {'tests': len(cases) - doubled,
+        counted = {'tests': len(cases),
                    'failures': sum(len(case.findall('failure')) for case in cases),
                    'errors': sum(len(case.findall('error')) for case in cases)}
         for key, value in counted.items():
             declared = suite.get(key)
-            if declared is None or not declared.isdigit() or int(declared) != value:
+            allowed = {value, value - doubled} if key == 'tests' else {value}
+            if declared is None or not declared.isdigit() or int(declared) not in allowed:
                 raise Incomplete(f'<testsuite {key}="{declared}"> but {value} found')
         total += len(cases)
     if total == 0:

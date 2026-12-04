@@ -177,6 +177,17 @@ def test_run_keeps_the_start_directory_on_the_import_path(tmp_path, monkeypatch)
     assert 'reached' in (tmp_path / 'j.xml').read_text()
 
 
+@pytest.mark.parametrize('declared,expected', [(2, 0), (1, 0), (0, 2), (3, 2)])
+def test_both_pytest_counts_of_a_teardown_double_are_read(tmp_path, declared, expected):
+    rows = ''.join(f'<testcase classname="tests.test_x" name="test_a"><{tag}/></testcase>'
+                   for tag in ('failure', 'error'))
+    report = tmp_path / 'j.xml'
+    report.write_text(f'<testsuites><testsuite tests="{declared}" failures="1" errors="1">{rows}'
+                      '</testsuite></testsuites>', encoding='utf-8')
+    assert gate.main(['check', '--job', JOB, '--list', str(write_list(tmp_path / 'l.tsv', row(A))),
+                      '--junit', str(report), '--status', '1']) == expected
+
+
 def test_collection_failure_never_matches_a_listed_id(tmp_path):
     report = tmp_path / 'j.xml'
     report.write_text('<testsuites><testsuite tests="1" failures="0" errors="1">'
