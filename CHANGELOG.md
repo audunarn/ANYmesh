@@ -7,7 +7,8 @@
   different positions (mitres and other oblique trims). Plates on those lines get the same rings; end cells are
   0.35 to 1.35 target sizes. The strips are seeded on the rings, which are mandatory edges, and have
   round(width / size) elements across instead of cell-centred points. Node numbering and mesh hashes of such
-  models change. Faces whose sides end together are unchanged. If a ringed attempt is refused,
+  models change. Faces whose sides end together are unchanged. Rings apply only when every meshed face is
+  quad-first and no beam edges or members are selected. If a ringed attempt is refused,
   the call is repeated without rings and records `ring_stations_fallback`.
 - Native point location failures ("native point location did not converge" / "left the super-triangle"): the
   compiled in-circle and orientation filters now bound roundoff from the determinant they evaluate, before any

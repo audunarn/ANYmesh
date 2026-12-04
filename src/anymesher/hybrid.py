@@ -5274,6 +5274,8 @@ def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMe
     whole call is repeated without rings and says so.
     """
     check = options.get("cancellation_check")
+    # Off when another route or a member rebuilds a shared line from its count.
+    allow_rings = options.pop("allow_rings", True)
     fallback = None
     while True:
         context = _QuadFaceRefusalContext()
@@ -5282,10 +5284,11 @@ def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMe
         try:
             result = _quad_first_execute_faces(
                 geometry, _refusal_context=context,
-                _ring_stations=fallback is None, **options)
+                _ring_stations=allow_rings and fallback is None, **options)
         except MeshError as error:
             # Cancellation is the caller's own and is never retried.
-            if context.ringed and not context.owns(error):
+            if (context.ringed and not context.owns(error)
+                    and not _is_stage_cancellation(error)):
                 fallback = str(error)
                 continue
             _annotate_quad_face_refusal(error, context)
@@ -6927,6 +6930,7 @@ def generate_hybrid_mesh_result(
             t3_angle_action=quad_t3_angle_action,
             first_node_id=1 if source_beams else 0,
             cancellation_check=cancellation_check,
+            allow_rings=False,
         )
         _check_cancellation(cancellation_check, "quad-mixed:legacy")
         legacy_result = generate_hybrid_mesh_result(
@@ -7011,6 +7015,7 @@ def generate_hybrid_mesh_result(
             first_node_id=1 if source_beams else 0,
             cancellation_check=cancellation_check,
             smart_mapped=smart_mapped_run,
+            allow_rings=not source_beams,
         )
         if not source_beams:
             if qualified_s3:

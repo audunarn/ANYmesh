@@ -9,6 +9,7 @@ from anygeometry.exact_curves import EllipticArc
 from anygeometry.model import GeometryModel
 from anygeometry.surfaces import Cylinder
 
+from anymesher.errors import MeshError
 from anymesher.hybrid import generate_hybrid_mesh_result
 from anymesher.quad.options import QuadMeshingOptions
 
@@ -168,3 +169,51 @@ def test_a_hole_does_not_switch_rings_on_for_a_square_ended_face():
     finally:
         boundary.ring_station_parameters = saved
     assert seen == [{}]
+
+
+@pytest.mark.parametrize("neighbour", ("beam", "legacy-plate"))
+def test_rings_do_not_break_members_or_legacy_neighbours(neighbour):
+    """Codex review: both rebuild the shared line from its division count only."""
+    from anygeometry.surfaces import Plane
+
+    g, faces, lines = strips(slope=1.0, count=1, length=8.2)
+    options = dict(target_size=SIZE, quad_options=QuadMeshingOptions(), layout_policy="adaptive")
+    if neighbour == "beam":
+        options.update(face_ids=tuple(faces), beam_edges=(lines[0],))
+    else:
+        edge = g.edges[lines[0]]
+        a, b = (np.asarray(g.vertex_position(v)) for v in (edge.start, edge.end))
+        inward = -0.5 * np.array((1.0, 0.0, 0.0))
+        c, d = g.add_point(*(b + inward)), g.add_point(*(a + inward))
+        plate = g.add_face(
+            (lines[0], g.add_line(edge.end, c), g.add_line(c, d), g.add_line(d, edge.start)),
+            corners=(0, 1, 2, 3), surface=Plane(tuple(a), tuple(b - a), tuple(inward)))
+        g.add_sheet((plate,))
+        options.update(face_ids=(*faces, plate), quad_face_ids=tuple(faces))
+    assert generate_hybrid_mesh_result(g, **options).mesh.quads
+
+
+def test_a_stage_cancellation_is_not_retried_without_rings():
+    g, faces, _ = strips(slope=1.0)
+    fired = []
+
+    def cancel(phase):
+        if phase == "quad-first:face-seed" and not fired:
+            fired.append(phase)
+            return True
+        return False
+
+    with pytest.raises(MeshError, match="cancelled"):
+        generate_hybrid_mesh_result(
+            g, target_size=SIZE, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
+            face_ids=tuple(faces), cancellation_check=cancel)
+
+
+def test_a_ring_through_trim_vertices_is_not_kept():
+    from anymesher.quad.ring_stations import ring_constraints
+
+    outline = ((0.0, 0.0), (1.4, 0.0), (1.4, 4.8), (1.1, 4.0), (1.0, 3.8), (0.9, 4.0), (0.0, 4.5))
+    ring = ((0.0, 4.0), (1.4, 4.0))
+    assert ring_constraints((ring,), np.empty((0, 2)), outline) == ()
+    square = ((0.0, 0.0), (1.4, 0.0), (1.4, 5.0), (0.0, 5.0))
+    assert len(ring_constraints((ring,), np.empty((0, 2)), square)) == 1

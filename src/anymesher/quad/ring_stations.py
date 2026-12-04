@@ -210,6 +210,13 @@ def _inside(ring, outer):
             if (orient2d(a, b, c) * orient2d(a, b, d) < 0.0
                     and orient2d(c, d, a) * orient2d(c, d, b) < 0.0):
                 return False
+        # A boundary vertex on the segment: it touches or leaves the face there.
+        low = (min(a[0], b[0]), min(a[1], b[1]))
+        high = (max(a[0], b[0]), max(a[1], b[1]))
+        if any(p != a and p != b and orient2d(a, b, p) == 0.0
+               and low[0] <= p[0] <= high[0] and low[1] <= p[1] <= high[1]
+               for p in outer):
+            return False
         x, y = 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])
         winding = sum(
             (p[1] > y) != (q[1] > y) and x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])
