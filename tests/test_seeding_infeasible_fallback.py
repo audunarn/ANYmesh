@@ -206,3 +206,34 @@ def test_strict_method_holds_for_any_spelling(spelling):
 
 def test_automatic_spelling_still_falls_back():
     assert _automatic(slot_plate(), strategy=" AUTO ", **_refined()).selected_method == "quad_first"
+
+
+def slot_plate_with_island():
+    from anygeometry.surfaces import Plane
+
+    g = slot_plate()
+    origin = (0.5, 0.0, 0.0)
+    points = [g.add_point(origin[0] + x, y, 0.0) for x, y in ((0, 0), (0.12, 0), (0.12, 0.12), (0, 0.12))]
+    edges = [g.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])]
+    island = g.add_face(edges, surface=Plane(origin, (0.12, 0.0, 0.0), (0.0, 0.12, 0.0)))
+    return g, island
+
+
+def _mixed(island):
+    from anymesher.quad.options import QuadMeshingOptions
+
+    return dict(strategy="native", quad_options=QuadMeshingOptions(), quad_face_ids=(island,),
+                layout_policy="existing", native_backend="python", **_refined())
+
+
+def test_a_request_with_quad_faces_never_releases():
+    g, island = slot_plate_with_island()
+    with pytest.raises(SeedingInfeasible):
+        generate_hybrid_mesh_result(g, **_mixed(island))
+
+
+def test_strict_mixed_request_still_refuses():
+    g, island = slot_plate_with_island()
+    with pytest.raises((SeedingConflict, MeshError)) as caught:
+        generate_automatic_mesh_result(g, automation=MeshAutomationOptions(strict_method=True), **_mixed(island))
+    assert _infeasible(caught.value)

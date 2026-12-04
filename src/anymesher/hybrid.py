@@ -6587,7 +6587,10 @@ def generate_hybrid_mesh_result(
             f"unknown element order {order!r}; expected one of {', '.join(ELEMENT_ORDERS)}"
         )
     strategy = _enum_value(strategy, MeshingStrategy, "meshing strategy")
-    requested_native = strategy is MeshingStrategy.NATIVE  # before any internal re-routing
+    # Judged on the request as given, before any internal re-routing: only a plain
+    # native request may release, and so may the passes it starts itself.
+    may_release = (_release_planar_on_infeasible and quad_options is None
+                   and strategy is MeshingStrategy.NATIVE)
     certification_mode = _enum_value(
         certification_mode, CertificationMode, "certification mode"
     )
@@ -6951,7 +6954,7 @@ def generate_hybrid_mesh_result(
         _check_cancellation(cancellation_check, "quad-mixed:legacy")
         legacy_result = generate_hybrid_mesh_result(
             source_geometry,
-            _release_planar_on_infeasible=_release_planar_on_infeasible and requested_native,
+            _release_planar_on_infeasible=may_release,
             geometry_approximation_error=geometry_approximation_error,
             target_size=target_size,
             strategy=strategy,
@@ -7065,7 +7068,7 @@ def generate_hybrid_mesh_result(
                 beam_overrides[int(edge_id)] = (len(chain) - 1) // station_stride
         beam_result = generate_hybrid_mesh_result(
             source_geometry,
-            _release_planar_on_infeasible=_release_planar_on_infeasible and requested_native,
+            _release_planar_on_infeasible=may_release,
             geometry_approximation_error=geometry_approximation_error,
             target_size=target_size,
             # The beam pass owns no faces: it must not re-enter SmartMapped.
@@ -7529,8 +7532,7 @@ def generate_hybrid_mesh_result(
             planar = tuple(face_id for face_id in native_faces
                            if face_id not in released
                            and _native_planar_support(geometry, face_id) is not None)
-            if not (_release_planar_on_infeasible and requested_native and planar
-                    and quad_options is None):
+            if not (may_release and planar):
                 raise
             try:
                 seeding = solve(unstructured_face_ids=(*released, *planar))
@@ -8017,7 +8019,7 @@ def generate_hybrid_mesh_result(
 
     fallback = _adopt(generate_hybrid_mesh_result(
         source_geometry,
-        _release_planar_on_infeasible=_release_planar_on_infeasible and requested_native,
+        _release_planar_on_infeasible=may_release,
         geometry_approximation_error=geometry_approximation_error,
         target_size=target_size,
         strategy=MeshingStrategy.AUTO,
@@ -8104,7 +8106,7 @@ def generate_hybrid_mesh_result(
         else:
             refined = _adopt(generate_hybrid_mesh_result(
                 source_geometry,
-                _release_planar_on_infeasible=_release_planar_on_infeasible and requested_native,
+                _release_planar_on_infeasible=may_release,
                 geometry_approximation_error=geometry_approximation_error,
                 target_size=target_size,
                 strategy=MeshingStrategy.AUTO,
@@ -8149,7 +8151,7 @@ def generate_hybrid_mesh_result(
             else:
                 conservative = _adopt(generate_hybrid_mesh_result(
                     source_geometry,
-                    _release_planar_on_infeasible=_release_planar_on_infeasible and requested_native,
+                    _release_planar_on_infeasible=may_release,
                     geometry_approximation_error=geometry_approximation_error,
                     target_size=target_size,
                     strategy=MeshingStrategy.AUTO,
@@ -8230,7 +8232,7 @@ def generate_hybrid_mesh_result(
             # for S3 only once selected, below.
             growth_limited = _adopt(generate_hybrid_mesh_result(
                 source_geometry,
-                _release_planar_on_infeasible=_release_planar_on_infeasible and requested_native,
+                _release_planar_on_infeasible=may_release,
                 geometry_approximation_error=geometry_approximation_error,
                 target_size=target_size,
                 strategy=MeshingStrategy.AUTO,
