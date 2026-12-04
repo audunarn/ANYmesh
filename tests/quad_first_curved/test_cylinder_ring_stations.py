@@ -1,0 +1,97 @@
+"""Trimmed cylinder strips get common rings; square-ended cylinders are untouched."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.model import GeometryModel
+from anygeometry.surfaces import Cylinder
+
+from anymesher.hybrid import generate_hybrid_mesh_result
+from anymesher.quad.options import QuadMeshingOptions
+
+RADIUS = 6.0
+PITCH = math.radians(7.5)
+SIZE = 0.5
+
+
+def strips(slope, count=6, length=8.0, shift=0.0):
+    """``count`` strips of a z-axis cylinder, cut at z = length + slope * x."""
+    g = GeometryModel()
+    angles = [k * PITCH for k in range(count + 1)]
+
+    def point(angle, z):
+        return (RADIUS * math.cos(angle), RADIUS * math.sin(angle), z + shift)
+
+    bottom = [g.add_point(*point(a, 0.0)) for a in angles]
+    top = [g.add_point(*point(a, length + slope * RADIUS * math.cos(a))) for a in angles]
+    lines = [g.add_line(b, t) for b, t in zip(bottom, top)]
+    faces = []
+    for k in range(count):
+        low = g.add_curve(bottom[k], bottom[k + 1], EllipticArc(
+            (0.0, 0.0, shift), (RADIUS, 0.0, 0.0), (0.0, RADIUS, 0.0), angles[k], PITCH))
+        high = g.add_curve(top[k + 1], top[k], EllipticArc(
+            (0.0, 0.0, length + shift), (RADIUS, 0.0, slope * RADIUS), (0.0, RADIUS, 0.0),
+            angles[k + 1], -PITCH))
+        surface = Cylinder((0.0, 0.0, shift - 1.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0),
+                           RADIUS, length + 20.0, start_angle=-0.1, sweep_angle=2.0)
+        faces.append(g.add_face((low, lines[k + 1], high, lines[k]),
+                                corners=(0, 1, 2, 3), surface=surface))
+    g.add_sheet(tuple(faces))
+    return g, faces, lines
+
+
+def mesh(g, faces):
+    return generate_hybrid_mesh_result(
+        g, target_size=SIZE, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
+        face_ids=tuple(faces)).mesh
+
+
+def quality(result, low=1.5, high=6.0):
+    """Share of axis/hoop aligned quads, and triangles away from both ends."""
+    aligned = total = inside = 0
+    for body in (*result.quads.values(), *result.tris.values()):
+        points = np.array([result.nodes[n] for n in body], dtype=float)
+        total += 1
+        if len(body) == 3:
+            inside += low < points[:, 2].mean() < high
+            continue
+        edges = np.roll(points, -1, axis=0) - points
+        axial = np.abs(edges[:, 2]) / np.linalg.norm(edges, axis=1)
+        angle = np.degrees(np.arccos(np.clip(axial, 0.0, 1.0)))
+        aligned += bool(np.all(np.minimum(angle, 90.0 - angle) <= 10.0))
+    return aligned / total, inside
+
+
+def axial_stations(result, angle):
+    return sorted(round(float(p[2]), 6) for p in map(np.asarray, result.nodes.values())
+                  if abs(math.atan2(p[1], p[0]) - angle) < 1e-6)
+
+
+def test_mitred_strips_carry_common_rings():
+    g, faces, _ = strips(slope=1.0)
+    result = mesh(g, faces)
+    share, inside = quality(result)
+    assert share >= 0.85
+    assert inside == 0
+    rings = [axial_stations(result, k * PITCH) for k in range(7)]
+    common = set(rings[0]).intersection(*rings[1:])
+    assert {round(SIZE * k, 6) for k in range(1, 20)} <= common
+
+
+def test_rings_follow_the_model_not_the_global_origin():
+    shift = 0.137
+    g, faces, _ = strips(slope=1.0, shift=shift)
+    moved = axial_stations(mesh(g, faces), 0.0)
+    g, faces, _ = strips(slope=1.0)
+    base = axial_stations(mesh(g, faces), 0.0)
+    assert moved == pytest.approx([z + shift for z in base], abs=2e-6)
+
+
+def test_square_ended_strips_keep_their_own_division():
+    g, faces, lines = strips(slope=0.0, length=8.2)
+    result = mesh(g, faces)
+    # 8.2 / 0.5 rounds to 16 equal spans, not a 0.5 m grid with a remainder.
+    assert axial_stations(result, 0.0)[1] == pytest.approx(8.2 / 16, abs=1e-6)

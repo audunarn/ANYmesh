@@ -15,6 +15,7 @@ from .domain import CylindricalQuadDomain, PlanarQuadDomain, Vec2, face_query_fr
 from .state import QuadMeshState
 from .rectangle_seed import rectangle_seed_data
 from .edge_aligned_seed import edge_aligned_seed_data
+from .ring_stations import ring_constraints, ring_interior_points
 
 def _project_boundary_station(domain, station):
     project = getattr(domain, "project_station", None)
@@ -456,6 +457,7 @@ def _adaptive_interior_points(
     target_size: float,
     size_field: SizeField | None,
     cancellation_check: Callable[[str], None] | None = None,
+    ring_points: Sequence[Vec2] | None = None,
 ) -> np.ndarray:
     """Deterministic, physical-distance seed for nonrectangular owner charts.
 
@@ -552,7 +554,14 @@ def _adaptive_interior_points(
         return [[(point, next(flags)) for point in row] for row in rows]
 
     coarse_counts = np.maximum(1, np.ceil(extent / float(target_size)).astype(int))
-    for row in candidates(coarse_counts):
+    if ring_points is None:
+        coarse_rows = candidates(coarse_counts)
+    else:
+        # A ringed strip takes its backbone on the rings, not at cell centres.
+        ring_array = np.asarray(ring_points, dtype=float).reshape((-1, 2))
+        inside = _strict_inside_mask(ring_array[:, 0], ring_array[:, 1], outer, tol)
+        coarse_rows = [list(zip(ring_points, inside.tolist()))]
+    for row in coarse_rows:
         if cancellation_check is not None:
             cancellation_check("quad-first:adaptive-coarse-seed")
         for point, inside in row:
@@ -719,10 +728,16 @@ def build_planar_quad_seed(
             interior = np.asarray(accepted, dtype=float).reshape((-1, 2))
     else:
         if layout_policy == "adaptive":
+            ringed = ring_interior_points(
+                domain, registry, float(target_size),
+                lambda station: _project_boundary_station(domain, station))
             interior = _adaptive_interior_points(
                 domain, outer, tuple(hole_polys), float(target_size), size_field,
                 cancellation_check,
+                ring_points=None if ringed is None else ringed[0],
             )
+            if ringed is not None:
+                constraints = ring_constraints(ringed[1], interior)
         else:
             interior = _interior_lattice(domain, outer, tuple(hole_polys), float(target_size),
                                          size_field, coarse_points=station_lattice)
@@ -778,7 +793,10 @@ def build_planar_quad_seed(
     state = QuadMeshState(
         nodes, cells, {cid: "T3" for cid in cells},
         initial_front=boundary_edges,
-        protected_nodes=boundary_nodes + central_nodes,
+        # The validator expects the ends of every mandatory segment to be owned.
+        protected_nodes=boundary_nodes + central_nodes + tuple(sorted(
+            {int(node) for edge in triangulation.mandatory_segments for node in edge}
+            - set(boundary_nodes) - set(central_nodes))),
         protected_edges=boundary_edges + tuple(
             tuple(map(int, edge)) for edge in triangulation.mandatory_segments
         ),

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Changed meshes (owner decision 2026-12-04):** on the adaptive quad-first route with a uniform size, straight
+  lines parallel to a cylinder axis now share axial ring positions when a cylinder face's two sides end at
+  different positions (mitres and other oblique trims). Plates on those lines get the same rings; end cells are
+  0.35 to 1.35 target sizes. The strips are seeded on the rings, which are mandatory edges, and have
+  round(width / size) elements across instead of cell-centred points. Node numbering and mesh hashes of such
+  models change. Faces whose sides end together are unchanged.
 - Native point location failures ("native point location did not converge" / "left the super-triangle"): the
   compiled in-circle and orientation filters now bound roundoff from the determinant they evaluate, before any
   cancellation, so almost collinear stations are no longer certified with a wrong sign.
