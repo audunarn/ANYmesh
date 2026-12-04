@@ -99,7 +99,7 @@ from .quad.state import QuadMeshState
 from .quad.validate import QuadQualityRejected, validate_planar_quad_result
 from .s3_production import prepare_qualified_s3_mesh
 from .s3_repair import S3RepairError
-from .seeding import Seeding, SeedingInfeasible, edge_distribution, solve_seeding
+from .seeding import Seeding, SeedingConflict, SeedingInfeasible, edge_distribution, solve_seeding
 from .serialize import mesh_from_dict, mesh_to_dict
 from .structural_pipeline import (
     GeometryMutationPolicy,
@@ -7532,7 +7532,10 @@ def generate_hybrid_mesh_result(
             if not (_release_planar_on_infeasible and requested_native and planar
                     and quad_options is None):
                 raise
-            seeding = solve(unstructured_face_ids=(*released, *planar))
+            try:
+                seeding = solve(unstructured_face_ids=(*released, *planar))
+            except SeedingConflict as retry_error:
+                raise refusal from retry_error
             seeding_release = {"released_faces": list(planar), "reason": str(refusal)}
     phase_seconds["seeding"] = perf_counter() - seeding_started
     _check_cancellation(cancellation_check, "hybrid seeding complete")

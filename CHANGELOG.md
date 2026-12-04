@@ -6,6 +6,9 @@
   to have no solution, an explicit non-strict `native` request retries once with its planar faces released (recorded
   in `hybrid_diagnostics["seeding_release"]`), and non-strict linear Automatic recovery tries `quad_first` instead
   of continuing to its triangle recipe. Strict-method requests and direct `auto` hybrid calls still refuse.
+  The Automatic fallback applies only when the request turns the automatic structural connections off (quad-first makes
+  none) and holds no one-shot values. Like the existing recovery routes it drops `structured_options`; an explicit
+  `quality_options` still applies.
 - Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
   no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
   "did not settle within N sweeps". The check runs only after the repair has given up; successful requests are

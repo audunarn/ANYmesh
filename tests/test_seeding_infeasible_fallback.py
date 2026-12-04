@@ -14,6 +14,15 @@ from anymesher.seeding import SeedingConflict, SeedingInfeasible
 from test_seeding_infeasible import A, slot_plate
 
 
+NO_CONNECTIONS = {"automatic_face_connections": False, "automatic_member_connections": False,
+                  "automatic_member_sheet_connections": False}
+
+
+def _automatic(geometry, **options):
+    options.setdefault("structural_preparation", NO_CONNECTIONS)
+    return generate_automatic_mesh_result(geometry, **options)
+
+
 def _refined():
     return dict(target_size=0.03, refinements=[refine_at((0.0, A, 0.0), 0.01, radius=0.04)])
 
@@ -40,7 +49,7 @@ def test_solvable_native_request_releases_nothing():
 
 @pytest.mark.parametrize("options", [dict(target_size=0.03), _refined()], ids=["uniform", "refined"])
 def test_automatic_falls_back_to_quad_first(options):
-    selected = generate_automatic_mesh_result(slot_plate(), strategy="auto", **options)
+    selected = _automatic(slot_plate(), strategy="auto", **options)
     assert selected.selected_method == "quad_first"
     assert selected.result.mesh.quads
     assert [attempt["method"] for attempt in selected.attempts] == ["auto", "quad_first"]
@@ -72,6 +81,71 @@ def test_refused_fallback_reports_the_seeding_contradiction(monkeypatch):
 
     monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", refuse_quad_first)
     with pytest.raises((SeedingConflict, MeshError)) as caught:
-        generate_automatic_mesh_result(slot_plate(), strategy="auto", **_refined())
+        _automatic(slot_plate(), strategy="auto", **_refined())
     assert _infeasible(caught.value)
     assert seen == [False, True]  # never the all-triangle native recipe
+
+
+@pytest.mark.parametrize("extra", [
+    {"structural_preparation": None},
+    {"structural_preparation": True},
+    {"beam_edges": iter([1])},
+], ids=["default-preparation", "preparation-on", "one-shot-iterator"])
+def test_requests_quad_first_cannot_honour_keep_refusing(extra):
+    with pytest.raises((SeedingConflict, MeshError)) as caught:
+        _automatic(slot_plate(), strategy="auto", **_refined(), **extra)
+    assert _infeasible(caught.value)
+
+
+def test_beams_survive_the_fallback():
+    selected = _automatic(slot_plate(), strategy="auto", beam_edges=(1,), **_refined())
+    assert selected.selected_method == "quad_first" and selected.result.mesh.beams
+
+
+@pytest.mark.parametrize("failure", [MeshError("quality gate"), SeedingConflict("did not settle")],
+                         ids=["plain-mesh-error", "unproven-seeding"])
+def test_any_fallback_failure_keeps_the_proof(monkeypatch, failure):
+    real = recovery_module.generate_hybrid_mesh_result
+
+    def refuse_quad_first(geometry, **options):
+        if options.get("quad_options") is not None:
+            raise failure
+        return real(geometry, **options)
+
+    monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", refuse_quad_first)
+    with pytest.raises((SeedingConflict, MeshError)) as caught:
+        _automatic(slot_plate(), strategy="auto", **_refined())
+    notes = " ".join(getattr(caught.value, "__notes__", ()))
+    assert "no solution" in f"{caught.value} {notes}"
+    assert "did not settle" not in str(caught.value)
+
+
+def test_inspection_regenerates_the_quad_first_candidate(monkeypatch):
+    real = recovery_module.generate_hybrid_mesh_result
+
+    def refuse_admission(geometry, **options):
+        if options.get("quad_options") is not None and options.get("qualified_s3", True):
+            raise recovery_module.S3QualityError.__new__(recovery_module.S3QualityError)
+        return real(geometry, **options)
+
+    monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", refuse_admission)
+    selected = _automatic(slot_plate(), strategy="auto",
+                          automation=MeshAutomationOptions(allow_inspection=True), **_refined())
+    assert (selected.status, selected.selected_method) == ("inspection_only", "quad_first")
+
+
+def test_failed_release_retry_reports_the_proof(monkeypatch):
+    import anymesher.hybrid as hybrid_module
+
+    real, calls = hybrid_module.solve_seeding, []
+
+    def second_fails(*args, **kwargs):
+        calls.append(None)
+        if len(calls) == 2:
+            raise SeedingConflict("edge seeding did not settle")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hybrid_module, "solve_seeding", second_fails)
+    with pytest.raises(SeedingInfeasible):
+        generate_hybrid_mesh_result(slot_plate(), strategy="native", **_refined())
+    assert len(calls) == 2
