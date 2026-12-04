@@ -5446,6 +5446,7 @@ def _quad_first_execute_faces(
         _independent_refined_counts=not quad_size_field.is_uniform,
         _adaptive_independent_counts=layout_policy == "adaptive",
         _ring_stations=_ring_stations and smart_mapped is None,
+        _cancellation_check=cancellation_check,
     )
     if _refusal_context is not None:
         _refusal_context.ringed = bool(registry.ring_edges)

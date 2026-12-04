@@ -214,9 +214,9 @@ def test_a_ring_through_trim_vertices_is_not_kept():
 
     outline = ((0.0, 0.0), (1.4, 0.0), (1.4, 4.8), (1.1, 4.0), (1.0, 3.8), (0.9, 4.0), (0.0, 4.5))
     ring = ((0.0, 4.0), (1.4, 4.0))
-    assert ring_constraints((ring,), np.empty((0, 2)), outline) == ()
+    assert ring_constraints((ring,), np.empty((0, 2)), outline, 0.5) == ()
     square = ((0.0, 0.0), (1.4, 0.0), (1.4, 5.0), (0.0, 5.0))
-    assert len(ring_constraints((ring,), np.empty((0, 2)), square)) == 1
+    assert len(ring_constraints((ring,), np.empty((0, 2)), square, 0.5)) == 1
 
 
 def test_a_geometry_change_during_meshing_stays_refused():
@@ -292,3 +292,51 @@ def test_an_over_budget_strip_builds_no_ring_points(monkeypatch):
             g, target_size=0.004, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
             face_ids=tuple(faces))
     assert built and all(value is None for value in built)
+
+
+def _long_outline(count, step=0.5):
+    up = [(0.0, k * step) for k in range(count + 1)]
+    return tuple([(x + 0.8, y) for x, y in up] + up[::-1]), tuple(
+        ((0.0, k * step), (0.8, k * step)) for k in range(1, count))
+
+
+def test_the_ring_edge_check_is_not_quadratic(monkeypatch):
+    from anymesher.quad import ring_stations
+
+    outline, rings = _long_outline(2000)
+    calls = []
+    original = ring_stations.orient2d
+    monkeypatch.setattr(ring_stations, "orient2d",
+                        lambda *a: calls.append(None) or original(*a))
+    kept = ring_stations.ring_constraints(rings, np.empty((0, 2)), outline, 0.5)
+    assert len(kept) == len(rings)
+    assert len(calls) <= 60 * len(rings)
+
+
+def test_long_ring_work_polls_cancellation():
+    from anymesher.quad import ring_stations
+
+    outline, rings = _long_outline(2000)
+    polls = []
+    ring_stations.ring_constraints(
+        rings, np.empty((0, 2)), outline, 0.5, lambda phase: polls.append(phase) or False)
+    assert len(polls) >= len(rings) // 256 and set(polls) == {"quad-first:rings"}
+    with pytest.raises(MeshError, match="cancelled"):
+        ring_stations.ring_constraints(rings, np.empty((0, 2)), outline, 0.5, lambda phase: True)
+
+
+def test_cancelling_in_the_ring_phase_cancels_the_mesh():
+    g, faces, _ = strips(slope=1.0)
+    fired = []
+
+    def cancel(phase):
+        if phase == "quad-first:rings":
+            fired.append(phase)
+            return True
+        return False
+
+    with pytest.raises(MeshError, match="cancelled"):
+        generate_hybrid_mesh_result(
+            g, target_size=SIZE, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
+            face_ids=tuple(faces), cancellation_check=cancel)
+    assert len(fired) == 1

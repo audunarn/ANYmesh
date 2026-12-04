@@ -7,19 +7,39 @@ edges parallel to the axis of such a connected set of faces share one axial grid
 of pitch ``target_size`` instead; the end cells absorb the remainder (0.35 to 1.35
 pitches).  Faces whose two sides already end together are left exactly as they
 were.
+
+Contract for limits and cancellation:
+
+* every pass here is linear or ``n log n`` in the boundary edges, stations and
+  ring points it is given (no pairwise scan);
+* no ring point is built for a strip over the seed's candidate budget;
+* ``cancellation_check`` is polled (phase ``quad-first:rings``) at least once
+  every ``_POLL`` items of each pass over domains, edges, stations or rings;
+* the caller retries without rings at most once, and never over the caller's own
+  error, a cancellation or a changed model.
 """
 from __future__ import annotations
 
+from itertools import product
 from math import ceil, floor
 
 import numpy as np
 from anygeometry.curves import Straight
 from anygeometry.surfaces import Cylinder
 
+from .._stage_cancellation import check_stage
 from ..triangulation import orient2d
 from .domain import CylindricalQuadDomain
 
 _PARALLEL = 1.0e-9
+_POLL = 256
+
+
+def _polled(items, check):
+    for index, item in enumerate(items):
+        if index % _POLL == 0:
+            check_stage(check, "quad-first:rings")
+        yield item
 # Shortest end cell in pitches. 0.5 leaves a sliver corner beside a short split
 # of a slanted end (face corner below the 15 degree gate on the tripod hub).
 _END = 0.35
@@ -53,30 +73,36 @@ def _parallel_edges(geometry, domain, axis):
     return found
 
 
-def _sides_end_apart(geometry, edges, axis, tolerance):
+def _sides_end_apart(geometry, edges, axis, tolerance, check=None):
     """True when the generator sides of one face do not span the same interval."""
     origin = _ends(geometry, edges[0])[0]
-    sides: list[list] = []  # [point on the generator line, lowest, highest]
-    for edge_id in edges:
+    sides: dict[tuple[int, ...], list] = {}  # generator line -> [point, lowest, highest]
+    cell = 10.0 * tolerance
+    for edge_id in _polled(edges, check):
         start, end = _ends(geometry, edge_id)
         low, high = sorted((float(start @ axis), float(end @ axis)))
-        for side in sides:
-            if np.linalg.norm(np.cross(start - side[0], axis)) <= tolerance:
+        offset = (start - origin) - float((start - origin) @ axis) * axis
+        key = tuple(int(value) for value in np.floor(offset / cell))
+        for near in product((0, -1, 1), repeat=3):
+            side = sides.get(tuple(k + n for k, n in zip(key, near)))
+            if side is not None and np.linalg.norm(offset - side[0]) <= tolerance:
                 side[1], side[2] = min(side[1], low), max(side[2], high)
                 break
         else:
-            sides.append([start if len(sides) else origin, low, high])
-    return len(sides) > 1 and any(
-        abs(side[1] - sides[0][1]) > tolerance or abs(side[2] - sides[0][2]) > tolerance
-        for side in sides[1:])
+            sides[key] = [offset, low, high]
+    spans = list(sides.values())
+    return len(spans) > 1 and any(
+        abs(side[1] - spans[0][1]) > tolerance or abs(side[2] - spans[0][2]) > tolerance
+        for side in spans[1:])
 
 
-def ring_station_parameters(geometry, domains, target_size, *, skip=()):
+def ring_station_parameters(geometry, domains, target_size, *, skip=(),
+                            cancellation_check=None):
     """Return ``{edge_id: station parameters}`` for the edges placed on rings."""
     h = float(target_size)
     tolerance = 1.0e-6 * h
     axes = []
-    for domain in domains:
+    for domain in _polled(domains, cancellation_check):
         surface = geometry.faces[domain.face_id].surface
         if isinstance(domain, CylindricalQuadDomain) and isinstance(surface, Cylinder):
             axes.append((domain, _canonical(surface.axis)))
@@ -94,7 +120,7 @@ def ring_station_parameters(geometry, domains, target_size, *, skip=()):
 
     direction: dict[int, np.ndarray] = {}
     trimmed: set[int] = set()
-    for domain, axis in axes:
+    for domain, axis in _polled(axes, cancellation_check):
         edges = _parallel_edges(geometry, domain, axis)
         if not edges:
             continue
@@ -104,38 +130,41 @@ def ring_station_parameters(geometry, domains, target_size, *, skip=()):
         # Only the outer loop says how the face ends; a hole must not.
         outer = {int(edge_id) for edge_id, _ in domain.edge_uses}
         sides = [edge_id for edge_id in edges if edge_id in outer]
-        if sides and _sides_end_apart(geometry, sides, axis, tolerance):
+        if sides and _sides_end_apart(geometry, sides, axis, tolerance, cancellation_check):
             trimmed.add(sides[0])
     if not trimmed:
         return {}
     # A plate on a generator line (a longitudinal web) carries the same rings on
     # its other lines parallel to that axis, and so on through connected plates.
-    plates = [{int(edge_id) for loop in (domain.edge_uses, *domain.hole_edge_uses)
-               for edge_id, _ in loop} for domain in domains
-              if not isinstance(domain, CylindricalQuadDomain)]
-    by_edge: dict[int, list[int]] = {}
-    for index, used in enumerate(plates):
-        for edge_id in used:
-            by_edge.setdefault(edge_id, []).append(index)
     by_index = [domain for domain in domains if not isinstance(domain, CylindricalQuadDomain)]
+    by_edge: dict[int, list[int]] = {}
+    for index, domain in _polled(enumerate(by_index), cancellation_check):
+        for loop in (domain.edge_uses, *domain.hole_edge_uses):
+            for edge_id, _ in loop:
+                by_edge.setdefault(int(edge_id), []).append(index)
     pending = sorted(direction)
-    done: set[tuple[int, int]] = set()
+    done: dict[tuple, int] = {}  # (plate, axis) -> an edge already carrying its rings
+    steps = 0
     while pending:
+        if steps % _POLL == 0:
+            check_stage(cancellation_check, "quad-first:rings")
+        steps += 1
         edge_id = pending.pop()
         axis = direction[edge_id]
         for index in by_edge.get(edge_id, ()):
-            parallel = _parallel_edges(geometry, by_index[index], axis)
-            if (index, parallel[0] if parallel else -1) in done:
+            key = (index, *np.round(axis, 6).tolist())
+            if key in done:
+                parent[root(edge_id)] = root(done[key])
                 continue
-            done.add((index, parallel[0] if parallel else -1))
-            for other in parallel:
+            done[key] = edge_id
+            for other in _parallel_edges(geometry, by_index[index], axis):
                 if other not in direction:
                     direction[other] = axis
                     pending.append(other)
                 parent[root(other)] = root(edge_id)
 
     groups: dict[int, list[int]] = {}
-    for edge_id in sorted(direction):
+    for edge_id in _polled(sorted(direction), cancellation_check):
         groups.setdefault(root(edge_id), []).append(edge_id)
     active = {root(edge_id) for edge_id in trimmed}
     result: dict[int, tuple[float, ...]] = {}
@@ -150,7 +179,7 @@ def ring_station_parameters(geometry, domains, target_size, *, skip=()):
         values = np.sort(np.asarray([value for span in spans.values() for value in span]))
         clusters = np.split(values, np.flatnonzero(np.diff(values) > tolerance) + 1)
         anchor = float(max(clusters, key=len)[0])  # first (lowest) wins a tie
-        for edge_id in edges:
+        for edge_id in _polled(edges, cancellation_check):
             if edge_id in skip:
                 continue
             first, last = spans[edge_id]
@@ -165,7 +194,8 @@ def ring_station_parameters(geometry, domains, target_size, *, skip=()):
     return result
 
 
-def ring_interior_points(domain, registry, target_size, project, outer, budget):
+def ring_interior_points(domain, registry, target_size, project, outer, budget,
+                         cancellation_check=None):
     """``(points, rings)`` of a ringed strip, or ``None`` when it carries none.
 
     ``project`` maps a boundary station to chart coordinates.  Points lie on the
@@ -185,8 +215,9 @@ def ring_interior_points(domain, registry, target_size, project, outer, budget):
     if int(fine[0]) * int(fine[1]) > budget:
         return None
     tolerance = 1.0e-6 * h
-    chains = [np.asarray([project(station) for station in registry.chain(edge_id, forward)],
-                         dtype=float) for edge_id, forward in ringed]
+    chains = [np.asarray([project(station) for station in _polled(
+        registry.chain(edge_id, forward), cancellation_check)], dtype=float)
+        for edge_id, forward in _polled(ringed, cancellation_check)]
     along = int(np.argmax(np.abs(chains[0][-1] - chains[0][0])))
     across = 1 - along
     if any(np.ptp(chain[:, across]) > tolerance for chain in chains):
@@ -202,56 +233,83 @@ def ring_interior_points(domain, registry, target_size, project, outer, budget):
     columns = max(1, int(round((high - low) / h)))
     positions = np.linspace(low, high, columns + 1)[1:-1]
     points, rings = [], []
-    for first in sides[0][np.argsort(sides[0][:, along])]:
-        match = np.flatnonzero(np.abs(sides[1][:, along] - first[along]) <= tolerance)
-        if not len(match):
+    other = sides[1][np.argsort(sides[1][:, along])]
+    for first in _polled(sides[0][np.argsort(sides[0][:, along])], cancellation_check):
+        match = int(np.searchsorted(other[:, along], first[along] - tolerance))
+        if match == len(other) or other[match, along] > first[along] + tolerance:
             continue
         ring = [(float(first[0]), float(first[1]))]
-        for position in positions:
+        for position in _polled(positions, cancellation_check):
             point = [0.0, 0.0]
             point[along], point[across] = float(first[along]), float(position)
             ring.append((point[0], point[1]))
         points.extend(ring[1:])
-        last = sides[1][match[0]]
-        ring.append((float(last[0]), float(last[1])))
+        ring.append((float(other[match, 0]), float(other[match, 1])))
         rings.append(tuple(ring))
     return points, tuple(rings)
 
 
-def _inside(ring, outer):
-    """True when no segment of ``ring`` leaves the face outline ``outer``."""
+def _inside(ring, segments, along):
+    """True when no part of ``ring`` leaves the face.
+
+    ``segments`` are the outline segments whose extent along the axis reaches
+    the ring's position: no other can cross it, touch it or be hit by a ray at
+    that position.
+    """
+    across = 1 - along
     for i in range(len(ring) - 1):
         a, b = ring[i], ring[i + 1]
-        for j in range(len(outer)):
-            c, d = outer[j], outer[(j + 1) % len(outer)]
-            if (orient2d(a, b, c) * orient2d(a, b, d) < 0.0
-                    and orient2d(c, d, a) * orient2d(c, d, b) < 0.0):
-                return False
-        # A boundary vertex on the segment: it touches or leaves the face there.
-        low = (min(a[0], b[0]), min(a[1], b[1]))
-        high = (max(a[0], b[0]), max(a[1], b[1]))
-        if any(p != a and p != b and orient2d(a, b, p) == 0.0
-               and low[0] <= p[0] <= high[0] and low[1] <= p[1] <= high[1]
-               for p in outer):
-            return False
-        x, y = 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])
-        winding = sum(
-            (p[1] > y) != (q[1] > y) and x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])
-            for p, q in zip(outer, (*outer[1:], outer[0])))
-        if not winding % 2:
+        low, high = sorted((a[across], b[across]))
+        middle = 0.5 * (a[across] + b[across])
+        level = 0.5 * (a[along] + b[along])
+        crossings = 0
+        for c, d in segments:
+            if (max(c[across], d[across]) >= low and min(c[across], d[across]) <= high):
+                if (orient2d(a, b, c) * orient2d(a, b, d) < 0.0
+                        and orient2d(c, d, a) * orient2d(c, d, b) < 0.0):
+                    return False
+                # A boundary vertex on the segment: it touches or leaves there.
+                if any(p != a and p != b and low <= p[across] <= high
+                       and min(a[along], b[along]) <= p[along] <= max(a[along], b[along])
+                       and orient2d(a, b, p) == 0.0 for p in (c, d)):
+                    return False
+            if ((c[along] > level) != (d[along] > level) and middle < c[across]
+                    + (level - c[along]) * (d[across] - c[across]) / (d[along] - c[along])):
+                crossings += 1
+        if not crossings % 2:
             return False
     return True
 
 
-def ring_constraints(rings, interior, outer):
+def ring_constraints(rings, interior, outer, target_size, cancellation_check=None):
     """Mandatory cross edges of every ring whose seed points were all accepted.
 
     Without them the front may pair triangles across a ring and lean a whole
     column of quads by one cell.
     """
-    accepted = {(float(row[0]), float(row[1])) for row in interior}
-    outline = tuple((float(row[0]), float(row[1])) for row in outer)
-    return tuple(np.asarray((ring[i], ring[i + 1]), dtype=float)
-                 for ring in rings
-                 if all(point in accepted for point in ring[1:-1]) and _inside(ring, outline)
-                 for i in range(len(ring) - 1))
+    if not rings:
+        return ()
+    accepted = {(float(row[0]), float(row[1])) for row in _polled(interior, cancellation_check)}
+    outline = tuple((float(row[0]), float(row[1]))
+                    for row in _polled(outer, cancellation_check))
+    along = int(np.argmin(np.abs(np.subtract(rings[0][-1], rings[0][0]))))
+    h = float(target_size)
+    # Outline segments bucketed by the axial pitches they span.
+    levels = [ring[0][along] for ring in rings]
+    base, top = min(levels), max(levels)
+    buckets: dict[int, list] = {}
+    for index, c in _polled(enumerate(outline), cancellation_check):
+        d = outline[(index + 1) % len(outline)]
+        low, high = sorted((c[along], d[along]))
+        low, high = max(low, base - h), min(high, top + h)
+        for k in _polled(range(floor((low - base) / h), floor((high - base) / h) + 1),
+                         cancellation_check):
+            buckets.setdefault(k, []).append((c, d))
+    kept = []
+    for ring in _polled(rings, cancellation_check):
+        if all(point in accepted for point in ring[1:-1]):
+            level = ring[0][along]
+            if _inside(ring, buckets.get(floor((level - base) / h), ()), along):
+                kept.extend(np.asarray((ring[i], ring[i + 1]), dtype=float)
+                            for i in range(len(ring) - 1))
+    return tuple(kept)

@@ -563,7 +563,9 @@ def _adaptive_interior_points(
         # A ringed strip takes its backbone on the rings, not at cell centres.
         ring_array = np.asarray(ring_points, dtype=float).reshape((-1, 2))
         inside = _strict_inside_mask(ring_array[:, 0], ring_array[:, 1], outer, tol)
-        coarse_rows = [list(zip(ring_points, inside.tolist()))]
+        flagged = list(zip(ring_points, inside.tolist()))
+        # Short rows keep the cancellation poll below frequent.
+        coarse_rows = [flagged[i:i + 256] for i in range(0, len(flagged), 256)]
     for row in coarse_rows:
         if cancellation_check is not None:
             cancellation_check("quad-first:adaptive-coarse-seed")
@@ -734,14 +736,15 @@ def build_planar_quad_seed(
             ringed = ring_interior_points(
                 domain, registry, float(target_size),
                 lambda station: _project_boundary_station(domain, station),
-                outer, _FINE_CANDIDATE_BUDGET)
+                outer, _FINE_CANDIDATE_BUDGET, cancellation_check)
             interior = _adaptive_interior_points(
                 domain, outer, tuple(hole_polys), float(target_size), size_field,
                 cancellation_check,
                 ring_points=None if ringed is None else ringed[0],
             )
             if ringed is not None:
-                constraints = ring_constraints(ringed[1], interior, outer)
+                constraints = ring_constraints(
+                    ringed[1], interior, outer, float(target_size), cancellation_check)
         else:
             interior = _interior_lattice(domain, outer, tuple(hole_polys), float(target_size),
                                          size_field, coarse_points=station_lattice)
