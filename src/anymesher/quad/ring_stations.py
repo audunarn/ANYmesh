@@ -109,17 +109,29 @@ def ring_station_parameters(geometry, domains, target_size, *, skip=()):
     if not trimmed:
         return {}
     # A plate on a generator line (a longitudinal web) carries the same rings on
-    # its other lines parallel to that axis.
-    generators = dict(direction)
-    for domain in domains:
-        if isinstance(domain, CylindricalQuadDomain):
-            continue
-        used = {int(edge_id) for loop in (domain.edge_uses, *domain.hole_edge_uses)
-                for edge_id, _ in loop}
-        for edge_id in sorted(used & set(generators)):
-            axis = generators[edge_id]
-            for other in _parallel_edges(geometry, domain, axis):
-                direction.setdefault(other, axis)
+    # its other lines parallel to that axis, and so on through connected plates.
+    plates = [{int(edge_id) for loop in (domain.edge_uses, *domain.hole_edge_uses)
+               for edge_id, _ in loop} for domain in domains
+              if not isinstance(domain, CylindricalQuadDomain)]
+    by_edge: dict[int, list[int]] = {}
+    for index, used in enumerate(plates):
+        for edge_id in used:
+            by_edge.setdefault(edge_id, []).append(index)
+    by_index = [domain for domain in domains if not isinstance(domain, CylindricalQuadDomain)]
+    pending = sorted(direction)
+    done: set[tuple[int, int]] = set()
+    while pending:
+        edge_id = pending.pop()
+        axis = direction[edge_id]
+        for index in by_edge.get(edge_id, ()):
+            parallel = _parallel_edges(geometry, by_index[index], axis)
+            if (index, parallel[0] if parallel else -1) in done:
+                continue
+            done.add((index, parallel[0] if parallel else -1))
+            for other in parallel:
+                if other not in direction:
+                    direction[other] = axis
+                    pending.append(other)
                 parent[root(other)] = root(edge_id)
 
     groups: dict[int, list[int]] = {}

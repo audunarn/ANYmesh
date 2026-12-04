@@ -5277,6 +5277,7 @@ def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMe
     # Off when another route or a member rebuilds a shared line from its count.
     allow_rings = options.pop("allow_rings", True)
     fallback = None
+    owner = (str(geometry.model_id), int(geometry.revision))
     while True:
         context = _QuadFaceRefusalContext()
         if check is not None:
@@ -5286,9 +5287,11 @@ def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMe
                 geometry, _refusal_context=context,
                 _ring_stations=allow_rings and fallback is None, **options)
         except MeshError as error:
-            # Cancellation is the caller's own and is never retried.
+            # Never retry the caller's own error or cancellation, nor over a
+            # model that changed: the retry would hide the refusal.
             if (context.ringed and not context.owns(error)
-                    and not _is_stage_cancellation(error)):
+                    and not _is_stage_cancellation(error)
+                    and (str(geometry.model_id), int(geometry.revision)) == owner):
                 fallback = str(error)
                 continue
             _annotate_quad_face_refusal(error, context)

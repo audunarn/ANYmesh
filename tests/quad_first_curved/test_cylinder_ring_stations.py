@@ -217,3 +217,58 @@ def test_a_ring_through_trim_vertices_is_not_kept():
     assert ring_constraints((ring,), np.empty((0, 2)), outline) == ()
     square = ((0.0, 0.0), (1.4, 0.0), (1.4, 5.0), (0.0, 5.0))
     assert len(ring_constraints((ring,), np.empty((0, 2)), square)) == 1
+
+
+def test_a_geometry_change_during_meshing_stays_refused():
+    g, faces, _ = strips(slope=1.0)
+    fired = []
+
+    def mutate(phase):
+        if phase == "quad-first:face-seed" and not fired:
+            fired.append(g.add_point(100.0, 100.0, 100.0))
+        return False
+
+    with pytest.raises(MeshError, match="changed"):
+        generate_hybrid_mesh_result(
+            g, target_size=SIZE, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
+            face_ids=tuple(faces), cancellation_check=mutate)
+
+
+def test_rings_reach_every_connected_plate():
+    """Codex review: a second plate beyond the first web kept its own division."""
+    from anygeometry.surfaces import Plane
+
+    g, faces, lines = strips(slope=1.0, count=1, length=8.2)
+    line, webs, outer = lines[0], [], []
+    for step in (1, 2):
+        edge = g.edges[line]
+        a, b = (np.asarray(g.vertex_position(v)) for v in (edge.start, edge.end))
+        inward = np.array((-0.8, 0.0, 0.0))
+        d = g.add_point(a[0] + inward[0], a[1], a[2])
+        c = g.add_point(b[0] + inward[0], b[1], b[2] - 0.4)
+        far = g.add_line(d, c)
+        webs.append(g.add_face(
+            (line, g.add_line(edge.end, c), far, g.add_line(d, edge.start)),
+            corners=(0, 1, 2, 3),
+            surface=Plane(tuple(a), tuple(a + (1.0, 0.0, 0.0) - a), (0.0, 0.0, 1.0))))
+        line = far
+        outer.append(far)
+    g.add_sheet(tuple(webs))
+    from anymesher.quad.boundary import BoundaryStationRegistry
+    from anymesher.quad import ring_stations
+
+    seen = []
+    saved = BoundaryStationRegistry.for_domains.__func__
+
+    def record(cls, *args, **kwargs):
+        seen.append(saved(cls, *args, **kwargs))
+        return seen[-1]
+
+    BoundaryStationRegistry.for_domains = classmethod(record)
+    try:
+        generate_hybrid_mesh_result(
+            g, target_size=SIZE, quad_options=QuadMeshingOptions(), layout_policy="adaptive",
+            face_ids=(*faces, *webs))
+    finally:
+        BoundaryStationRegistry.for_domains = classmethod(saved)
+    assert set(outer) <= seen[0].ring_edges
