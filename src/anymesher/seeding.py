@@ -585,9 +585,13 @@ def solve_seeding(
 def _refuse_if_infeasible(faces, union, counts, locked, cancellation_check) -> None:
     """Replace an exhausted repair by a proof that no counts exist, if there is one."""
 
+    check = None if cancellation_check is None else (
+        lambda: cancellation_check("seeding feasibility"))
     equations = []
     owners = []
-    for face in faces:
+    for number, face in enumerate(faces):
+        if check is not None and number % 256 == 0:
+            check()
         sides = face.sides()
         for first, second in ((0, 2), (1, 3)):
             terms: Dict[int, int] = {}
@@ -612,8 +616,6 @@ def _refuse_if_infeasible(faces, union, counts, locked, cancellation_check) -> N
                     tuple(item.edge for item in sides[first]),
                     tuple(item.edge for item in sides[second]),
                 ))
-    check = None if cancellation_check is None else (
-        lambda: cancellation_check("seeding feasibility"))
     found = contradictory_equations(equations, check=check)
     if found is None:
         return

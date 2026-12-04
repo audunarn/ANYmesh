@@ -219,3 +219,79 @@ def test_work_is_bounded_across_the_whole_call(monkeypatch):
     assert module.contradictory_equations(equations) is not None
     monkeypatch.setattr(module, "_MAX_WORK", 100, raising=False)
     assert module.contradictory_equations(equations) is None
+
+
+def test_one_pivot_cannot_exceed_the_budget(monkeypatch):
+    from anymesher import _seeding_feasibility as module
+
+    spent = []
+    real = module._subtract
+
+    def counting(target, source, factor):
+        spent.append(len(source))
+        real(target, source, factor)
+
+    monkeypatch.setattr(module, "_subtract", counting)
+    monkeypatch.setattr(module, "_MAX_WORK", 120, raising=False)
+    equations = [({v: 1 for v in range(20)}, -20) for _ in range(20)]
+    module.contradictory_equations(equations)
+    assert sum(spent) <= 120
+
+
+def test_exhaustion_while_trimming_keeps_the_answer_unknown(monkeypatch):
+    from anymesher import _seeding_feasibility as module
+
+    equations = [({0: 1}, -1), ({0: 1}, -2)]
+    answers = []
+    for budget in range(1, 200):
+        monkeypatch.setattr(module, "_MAX_WORK", budget)
+        answers.append(module.contradictory_equations(equations))
+    first = next(i for i, answer in enumerate(answers) if answer is not None)
+    # A report only once the whole job, trimming included, fits the budget.
+    assert all(answer == (0, 1) for answer in answers[first:])
+    full = []
+    monkeypatch.setattr(module, "_MAX_WORK", first + 1)
+    real = module._Meter.charge
+
+    def watch(meter, units):
+        real(meter, units)
+        full.append(meter.left)
+
+    monkeypatch.setattr(module._Meter, "charge", watch)
+    assert module.contradictory_equations(equations) == (0, 1)
+    assert min(full) >= 0
+
+
+def test_cancellation_is_seen_during_setup():
+    from anymesher import _seeding_feasibility as module
+
+    class Cancelled(Exception):
+        pass
+
+    class Counted(dict):
+        reads = 0
+
+        def items(self):
+            Counted.reads += 1
+            return super().items()
+
+    def check():
+        raise Cancelled
+
+    with pytest.raises(Cancelled):
+        module.contradictory_equations([(Counted({i: 1, i + 1: -1}), 0) for i in range(100)], check=check)
+    assert Counted.reads == 0
+
+
+def test_non_integral_pins_still_poll_cancellation():
+    class Cancelled(Exception):
+        pass
+
+    def cancel(stage):
+        if stage == "seeding feasibility":
+            raise Cancelled
+
+    g, edges = split_side_face()
+    with pytest.raises(Cancelled):
+        solve_seeding(g, target_size=1.0, max_sweeps=0, cancellation_check=cancel,
+                      overrides={edges[0]: np.float64(70), edges[1]: np.float64(70)})

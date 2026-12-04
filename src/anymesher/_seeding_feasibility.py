@@ -19,11 +19,40 @@ from typing import Callable, Dict, List, Mapping, Sequence, Tuple
 # One equation ``sum(coefficient * n[variable]) + constant == 0`` with ``n >= 1``.
 Equation = Tuple[Mapping[int, int], int]
 
-# Bounds on the failing path only.  One call may touch this many tableau rows and
-# entries in total, over every component and retry; running out leaves the answer
-# unknown.  It is a count, not a time, so the answer is the same on every machine.
+# Bounds on the failing path only.  One call may touch this many equation terms and
+# tableau entries in total, setup, every component and trimming included.  Running
+# out anywhere leaves the answer unknown.  It is a count, not a time, so the answer
+# is the same on every machine.
 _MAX_WORK = 1_000_000
+_POLL_EVERY = 256
 _MAX_FILTERED_ROWS = 64
+
+
+class _Exhausted(Exception):
+    pass
+
+
+class _Meter:
+    """The one place where work is charged and cancellation is polled."""
+
+    def __init__(self, check: Callable[[], None] | None) -> None:
+        self.left = _MAX_WORK
+        self._check = check
+        self._since = 0
+
+    def poll(self) -> None:
+        self._since = 0
+        if self._check is not None:
+            self._check()
+
+    def charge(self, units: int) -> None:
+        """Pay for work before doing it."""
+        if units > self.left:
+            raise _Exhausted
+        self.left -= units
+        self._since += units
+        if self._since >= _POLL_EVERY:
+            self.poll()
 
 
 def contradictory_equations(
@@ -35,9 +64,19 @@ def contradictory_equations(
     more than ``_MAX_FILTERED_ROWS`` members.
     """
 
-    work = [_MAX_WORK]
-    for component in _components(equations):
-        support = _certificate_support(equations, component, check, work)
+    meter = _Meter(check)
+    meter.poll()
+    try:
+        found = _search(equations, meter)
+    except _Exhausted:
+        found = None
+    meter.poll()
+    return found
+
+
+def _search(equations: Sequence[Equation], meter: _Meter) -> Tuple[int, ...] | None:
+    for component in _components(equations, meter):
+        support = _certificate_support(equations, component, meter)
         if support is None:
             continue
         if len(support) <= _MAX_FILTERED_ROWS:
@@ -46,19 +85,15 @@ def contradictory_equations(
                 if index not in kept:
                     continue
                 trial = [item for item in kept if item != index]
-                smaller = _certificate_support(equations, trial, check, work)
+                smaller = _certificate_support(equations, trial, meter)
                 if smaller is not None:
                     kept = list(smaller)
             support = tuple(kept)
-        if check is not None:
-            check()
         return tuple(sorted(support))
-    if check is not None:
-        check()
     return None
 
 
-def _components(equations: Sequence[Equation]) -> List[List[int]]:
+def _components(equations: Sequence[Equation], meter: _Meter) -> List[List[int]]:
     parent = list(range(len(equations)))
 
     def find(item: int) -> int:
@@ -69,6 +104,7 @@ def _components(equations: Sequence[Equation]) -> List[List[int]]:
 
     first: Dict[int, int] = {}
     for index, (terms, _) in enumerate(equations):
+        meter.charge(1 + len(terms))
         for variable, coefficient in terms.items():
             if coefficient:
                 other = first.setdefault(variable, index)
@@ -81,10 +117,11 @@ def _components(equations: Sequence[Equation]) -> List[List[int]]:
 
 def _certificate_support(
     equations: Sequence[Equation], indices: Sequence[int],
-    check: Callable[[], None] | None, work: List[int],
+    meter: _Meter,
 ) -> Tuple[int, ...] | None:
     """Phase-one simplex with Bland's rule; return the proving rows."""
 
+    meter.charge(sum(1 + len(equations[i][0]) for i in indices))
     variables = sorted({v for i in indices for v, c in equations[i][0].items() if c})
     column = {variable: position for position, variable in enumerate(variables)}
     width = len(variables)
@@ -96,6 +133,7 @@ def _certificate_support(
     rhs: List[Fraction] = []
     cost: Dict[int, Fraction] = {}
     for position, (row, value, sign) in enumerate(zip(matrix, bound, signs)):
+        meter.charge(1 + 2 * len(row))
         tableau = {j: Fraction(sign * c) for j, c in row.items()}
         for j, c in tableau.items():
             cost[j] = cost.get(j, Fraction(0)) - c
@@ -105,12 +143,9 @@ def _certificate_support(
     basis = [width + position for position in range(len(rows))]
 
     while True:
-        if check is not None:
-            check()
-        # Rows scanned by the ratio test and the elimination, plus the pricing.
-        work[0] -= 2 * len(rows) + len(cost)
-        if work[0] < 0:
-            return None
+        meter.poll()
+        # Pricing, the ratio test and the elimination scan.
+        meter.charge(len(cost) + 2 * len(rows))
         entering = min((j for j, d in cost.items() if d < 0), default=None)
         if entering is None:
             break
@@ -122,6 +157,7 @@ def _certificate_support(
         if leaving is None:  # impossible for a bounded phase-one objective
             return None
         scale = rows[leaving][entering]
+        meter.charge(len(rows[leaving]))
         pivot_row = {j: c / scale for j, c in rows[leaving].items()}
         pivot_rhs = rhs[leaving] / scale
         rows[leaving], rhs[leaving] = pivot_row, pivot_rhs
@@ -129,11 +165,13 @@ def _certificate_support(
         for i, row in enumerate(rows):
             factor = row.get(entering)
             if i != leaving and factor:
-                work[0] -= len(pivot_row)
+                meter.charge(len(pivot_row))
                 _subtract(row, pivot_row, factor)
                 rhs[i] -= factor * pivot_rhs
+        meter.charge(len(pivot_row))
         _subtract(cost, pivot_row, cost[entering])
 
+    meter.charge(len(rows) + sum(len(row) for row in matrix))
     # Dual of artificial i is 1 - reduced cost; undo the row sign and negate.
     weights = [
         -signs[i] * (Fraction(1) - cost.get(width + i, Fraction(0)))
