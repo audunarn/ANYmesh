@@ -95,3 +95,23 @@ def test_square_ended_strips_keep_their_own_division():
     result = mesh(g, faces)
     # 8.2 / 0.5 rounds to 16 equal spans, not a 0.5 m grid with a remainder.
     assert axial_stations(result, 0.0)[1] == pytest.approx(8.2 / 16, abs=1e-6)
+
+
+def test_a_ringed_quality_rejection_falls_back_to_the_unringed_mesh(monkeypatch):
+    import anymesher.hybrid as hybrid
+    from anymesher.quad.validate import QuadQualityRejected
+
+    original = hybrid.validate_planar_quad_result
+    calls = []
+
+    def reject_first(*args, **kwargs):
+        calls.append(None)
+        if len(calls) == 1:
+            raise QuadQualityRejected("forced")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(hybrid, "validate_planar_quad_result", reject_first)
+    g, faces, _ = strips(slope=1.0)
+    result = mesh(g, faces)
+    assert result.hybrid_diagnostics["ring_stations_fallback"].startswith("forced")
+    assert quality(result)[0] < 0.5

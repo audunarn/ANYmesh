@@ -5174,11 +5174,12 @@ class _QuadFaceRefusalContext:
     raised during the call, so caller-owned exceptions are never annotated.
     """
 
-    __slots__ = ("domain", "raised")
+    __slots__ = ("domain", "raised", "ringed")
 
     def __init__(self) -> None:
         self.domain: Any = None
         self.raised: list[BaseException] = []
+        self.ringed = False
 
     def owns(self, error: BaseException) -> bool:
         """Whether ``error`` (or an exception it was raised from) came from the caller's callback.
@@ -5267,15 +5268,33 @@ def _annotate_quad_face_refusal(error: MeshError, context: _QuadFaceRefusalConte
 
 
 def _quad_first_execute(geometry: GeometryModel, /, **options: Any) -> "HybridMeshResult":
-    """Run :func:`_quad_first_execute_faces`; a refusal inside one face's stage records that face."""
-    context = _QuadFaceRefusalContext()
-    if options.get("cancellation_check") is not None:
-        options["cancellation_check"] = context.track(options["cancellation_check"])
-    try:
-        return _quad_first_execute_faces(geometry, _refusal_context=context, **options)
-    except MeshError as error:
-        _annotate_quad_face_refusal(error, context)
-        raise
+    """Run :func:`_quad_first_execute_faces`; a refusal inside one face's stage records that face.
+
+    Ring stations never add a refusal: when a ringed mesh fails the quality
+    gate, the whole call is repeated without rings and says so.
+    """
+    check = options.get("cancellation_check")
+    fallback = None
+    while True:
+        context = _QuadFaceRefusalContext()
+        if check is not None:
+            options["cancellation_check"] = context.track(check)
+        try:
+            result = _quad_first_execute_faces(
+                geometry, _refusal_context=context,
+                _ring_stations=fallback is None, **options)
+        except QuadQualityRejected as error:
+            if context.ringed and not context.owns(error):
+                fallback = str(error)
+                continue
+            _annotate_quad_face_refusal(error, context)
+            raise
+        except MeshError as error:
+            _annotate_quad_face_refusal(error, context)
+            raise
+        if fallback is not None:
+            result.mesh.hybrid_diagnostics["ring_stations_fallback"] = fallback
+        return result
 
 
 def _quad_first_execute_faces(
@@ -5298,6 +5317,7 @@ def _quad_first_execute_faces(
     smart_mapped: "Any | None" = None,
     context_faces: "Sequence[int] | None" = None,
     _refusal_context: _QuadFaceRefusalContext | None = None,
+    _ring_stations: bool = True,
 ) -> "HybridMeshResult":
     """Execute the genuine PQ-M1 target-size planar quad route.
 
@@ -5421,7 +5441,10 @@ def _quad_first_execute_faces(
         _canonical_stations=_canonical_stations,
         _independent_refined_counts=not quad_size_field.is_uniform,
         _adaptive_independent_counts=layout_policy == "adaptive",
+        _ring_stations=_ring_stations and smart_mapped is None,
     )
+    if _refusal_context is not None:
+        _refusal_context.ringed = bool(registry.ring_edges)
     if smart_mapped is not None:
         smart_mapped.record_boundary_divisions(registry)
 

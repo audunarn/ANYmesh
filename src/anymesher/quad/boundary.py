@@ -56,6 +56,7 @@ class BoundaryStationRegistry:
         _canonical_stations: Mapping[int, Sequence[float]] | None = None,
         _independent_refined_counts: bool = False,
         _adaptive_independent_counts: bool = False,
+        _ring_stations: bool = True,
     ) -> "BoundaryStationRegistry":
         domains = tuple(domains)
         if not domains:
@@ -128,7 +129,7 @@ class BoundaryStationRegistry:
                 for edge_id in edge_ids
             }
             counts.update({edge_id: int(count) for edge_id, count in selected_overrides.items()})
-            if field.is_uniform:
+            if _ring_stations and field.is_uniform:
                 rings = ring_station_parameters(
                     geometry, domains, float(target_size),
                     skip=frozenset(selected_overrides) | frozenset(canonical_stations))
