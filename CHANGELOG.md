@@ -17,7 +17,8 @@
 - **Changed result (owner decision 2026-12-04):** with `allow_inspection=True`, a mesh carried out of a qualified-S3
   refusal is now checked against the requested quality policy (`quality_options`, or `structured_options` on a
   quad request) before it is published as `inspection_only`. If it fails, the request raises the original refusal
-  with a note naming the violations. Requests without a quality policy, or that meet it, are unchanged.
+  with a note naming the violations; a regenerated candidate that fails now does the same instead of raising the
+  quality error alone. Requests without a quality policy, or that meet it, are unchanged.
 
 - Native point location failures ("native point location did not converge" / "left the super-triangle"): the
   compiled in-circle and orientation filters now bound roundoff from the determinant they evaluate, before any

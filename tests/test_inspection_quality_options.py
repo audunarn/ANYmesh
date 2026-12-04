@@ -11,6 +11,7 @@ import anymesher.hybrid as hybrid_module
 from anymesher.errors import MeshError
 from anymesher.quad.options import QuadMeshingOptions
 from anymesher.recovery import MeshAutomationOptions, generate_automatic_mesh_result
+from anymesher.s3_quality import S3QualityError
 from anymesher.s3_repair import S3RepairError
 
 STRICT = {"quality_policy": {"maximum_aspect_ratio": 1.01}}
@@ -50,3 +51,33 @@ def test_refused_quality_is_not_published_for_inspection(refused_repair, option)
 def test_inspection_is_unchanged_when_quality_is_met_or_not_asked(refused_repair, extra):
     result = _request(**extra)
     assert (result.status, result.selected_method) == ("inspection_only", "quad_first")
+
+
+def test_regenerated_candidate_failing_quality_keeps_the_original_refusal():
+    # No carried mesh and no stubs: the candidate is regenerated and fails the requested aspect limit.
+    g = GeometryModel()
+    points = [g.add_point(x, y, 0.0) for x, y in ((0, 0), (1.0, 0), (1.0, 0.10))]
+    edges = [g.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])]
+    g.add_face(edges, surface=Plane((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.10, 0.0)))
+    with pytest.raises(S3QualityError) as caught:
+        generate_automatic_mesh_result(
+            g, target_size=1.0, strategy="native", recombine=False, native_backend="python", qualified_s3=True,
+            quality_options=STRICT, automation=MeshAutomationOptions(allow_inspection=True))
+    assert "explicit mesh quality policy failed" in " ".join(caught.value.__notes__)
+
+
+def test_quality_request_is_the_one_given_at_entry(refused_repair):
+    policy = {"quality_policy": {"maximum_aspect_ratio": 1.01}}
+
+    def loosen(phase):
+        if phase == "quad-first qualified S3 preparation start":
+            policy["quality_policy"]["maximum_aspect_ratio"] = 50.0
+
+    with pytest.raises(S3QualityError):
+        _request(quality_options=policy, cancellation_check=loosen)
+
+
+def test_no_new_callback_phase(refused_repair):
+    phases = []
+    assert _request(cancellation_check=phases.append).status == "inspection_only"
+    assert not [phase for phase in phases if "inspection candidate quality" in phase]

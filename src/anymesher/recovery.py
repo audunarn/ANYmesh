@@ -112,6 +112,21 @@ _RECOVERABLE = (
 )
 
 
+def _entry_quality(recipe: Mapping[str, Any]) -> Any:
+    """The recipe's requested quality policy, copied before any mesher or callback runs."""
+
+    from .structured import StructuredMeshingOptions
+
+    requested = _requested_quality(
+        recipe.get("quality_options"), recipe.get("quad_options"), recipe.get("structured_options"))
+    if requested is None:
+        return None
+    try:
+        return StructuredMeshingOptions.create(requested)
+    except Exception:  # invalid options are the mesher's to refuse, where it always did
+        return requested
+
+
 def _route_name(options: Mapping[str, Any]) -> str:
     strategy = str(getattr(options.get("strategy", "auto"), "value", options.get("strategy", "auto")))
     if strategy == "smart_mapped":
@@ -415,6 +430,8 @@ def generate_automatic_mesh_result(
                         if method == 'native' else (method, recipe)
                         for method, recipe in recipes)
     attempts: list[Mapping[str, object]] = []
+    entry_quality = {id(recipe): _entry_quality(recipe)
+                     for _method, recipe in (*original_recipes, *recipes)}
     # Speculative explicit quad-first attempt (owner decision R1, 2026-11-29). When the
     # analytic-trim hint put an executable quad-first request (quad_options given)
     # behind its native recipe, that request is attempted once first. On success it is
@@ -558,12 +575,13 @@ def generate_automatic_mesh_result(
         if candidate is not None and inspectable_recipe is not None:
             # This mesh left its recipe by a refusal, before the final quality
             # gate every completed or regenerated candidate passes.
-            check_budget("inspection candidate quality request")
             try:
-                validate_mesh_quality(None, candidate.mesh, quality_options=_requested_quality(
-                    inspectable_recipe.get("quality_options"), inspectable_recipe.get("quad_options"),
-                    inspectable_recipe.get("structured_options")))
+                validate_mesh_quality(
+                    None, candidate.mesh, quality_options=entry_quality[id(inspectable_recipe)])
+                check_budget("inspection candidate quality", invoke_callback=False)
             except MeshError as error:
+                if not getattr(error, "_requested_quality_rejection", False):
+                    raise
                 first_recoverable.add_note(f"No inspection mesh was published: {error}")
                 raise first_recoverable
         if candidate is None:
@@ -577,6 +595,11 @@ def generate_automatic_mesh_result(
                 check_budget("inspection candidate complete", invoke_callback=False)
             except _RECOVERABLE:
                 candidate = None
+            except MeshError as error:
+                if not getattr(error, "_requested_quality_rejection", False):
+                    raise
+                first_recoverable.add_note(f"No inspection mesh was published: {error}")
+                raise first_recoverable
         if candidate is not None:
             check_budget("inspection publication start", invoke_callback=False)
             quality = verify_mesh_quality(candidate.mesh)

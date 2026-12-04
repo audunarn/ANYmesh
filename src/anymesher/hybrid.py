@@ -6476,10 +6476,12 @@ def validate_mesh_quality(
     if cancellation_check is not None:
         poll("mesh quality validation complete")
     if not report["accepted"]:
-        raise MeshError(
+        rejection = MeshError(
             "explicit mesh quality policy failed: "
             + str(report["violation_counts"])
             + "; growth violations=" + str(report["growth_violation_count"]))
+        rejection._requested_quality_rejection = True
+        raise rejection
     return report
 
 
