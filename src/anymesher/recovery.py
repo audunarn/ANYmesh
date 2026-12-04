@@ -672,11 +672,14 @@ def generate_automatic_mesh_result(
             except _RECOVERABLE:
                 candidate = None
             except MeshError as error:
-                if not getattr(error, "_requested_quality_rejection", False):
-                    raise
-                check_budget("inspection candidate complete", invoke_callback=False)
-                first_recoverable.add_note(f"No inspection mesh was published: {error}")
-                raise first_recoverable
+                if getattr(error, "_requested_quality_rejection", False):
+                    check_budget("inspection candidate complete", invoke_callback=False)
+                    refusal = seeding_refusal or first_recoverable
+                    refusal.add_note(f"No inspection mesh was published: {error}")
+                    raise refusal
+                if seeding_refusal is not None:
+                    error.add_note(f"Automatic tried quad_first after: {seeding_refusal}")
+                raise
         if candidate is not None:
             check_budget("inspection publication start", invoke_callback=False)
             # A carried mesh left its recipe by a refusal, before the final
@@ -688,15 +691,17 @@ def generate_automatic_mesh_result(
                 if not getattr(error, "_requested_quality_rejection", False):
                     raise
                 check_budget("inspection publication start", invoke_callback=False)
-                first_recoverable.add_note(f"No inspection mesh was published: {error}")
-                raise first_recoverable
+                refusal = seeding_refusal or first_recoverable
+                refusal.add_note(f"No inspection mesh was published: {error}")
+                raise refusal
             quality = verify_mesh_quality(candidate.mesh)
             check_budget("inspection quality complete", invoke_callback=False)
             attempts.append({
                 "method": method,
                 "status": "inspection_only",
                 "problem_element_ids": sorted(set(quality.poor_element_ids) | set(
-                    attempts[0].get("problem_element_ids", ())
+                    # After a seeding fallback the first attempt never built a mesh.
+                    attempts[0 if fallback_recipe is None else -1].get("problem_element_ids", ())
                 )),
                 "quality_warnings": list(quality.warnings),
                 "reason": (

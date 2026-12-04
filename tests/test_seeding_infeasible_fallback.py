@@ -149,3 +149,46 @@ def test_failed_release_retry_reports_the_proof(monkeypatch):
     with pytest.raises(SeedingInfeasible):
         generate_hybrid_mesh_result(slot_plate(), strategy="native", **_refined())
     assert len(calls) == 2
+
+
+def _refuse_quad_admission(monkeypatch, on_retry=None):
+    real = recovery_module.generate_hybrid_mesh_result
+
+    def refuse(geometry, **options):
+        if options.get("quad_options") is not None:
+            if options.get("qualified_s3", True):
+                error = recovery_module.S3QualityError.__new__(recovery_module.S3QualityError)
+                error.inspectable_result = None
+                raise error
+            if on_retry is not None:
+                raise on_retry
+        return real(geometry, **options)
+
+    monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", refuse)
+
+
+def test_failed_inspection_retry_keeps_the_proof(monkeypatch):
+    _refuse_quad_admission(monkeypatch, on_retry=MeshError("quality gate"))
+    with pytest.raises(MeshError, match="quality gate") as caught:
+        _automatic(slot_plate(), strategy="auto",
+                   automation=MeshAutomationOptions(allow_inspection=True), **_refined())
+    assert "no solution" in " ".join(getattr(caught.value, "__notes__", ()))
+
+
+def test_inspection_record_keeps_the_quad_first_elements(monkeypatch):
+    from types import SimpleNamespace
+
+    real = recovery_module.generate_hybrid_mesh_result
+
+    def refuse(geometry, **options):
+        if options.get("quad_options") is not None:
+            error = recovery_module.S3QualityError.__new__(recovery_module.S3QualityError)
+            error.admission = SimpleNamespace(elements=[SimpleNamespace(element_id=1, admitted=False)])
+            error.inspectable_result = real(geometry, **dict(options, qualified_s3=False))
+            raise error
+        return real(geometry, **options)
+
+    monkeypatch.setattr(recovery_module, "generate_hybrid_mesh_result", refuse)
+    selected = _automatic(slot_plate(), strategy="auto",
+                          automation=MeshAutomationOptions(allow_inspection=True), **_refined())
+    assert 1 in selected.attempts[-1]["problem_element_ids"]
