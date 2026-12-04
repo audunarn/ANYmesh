@@ -42,11 +42,13 @@ from anygeometry.entities import Edge, Face, OrientedEdge
 from anygeometry.model import GeometryModel
 from anygeometry.surfaces import Plane
 
+from ._seeding_feasibility import contradictory_equations
 from .refinement import SizeField
 
 __all__ = [
     "Seeding",
     "SeedingConflict",
+    "SeedingInfeasible",
     "edge_demand",
     "edge_distribution",
     "solve_seeding",
@@ -60,6 +62,28 @@ _FIELD_SAMPLES = 64
 
 class SeedingConflict(ValueError):
     """Raised when no division count satisfies every mapped-face constraint."""
+
+
+class SeedingInfeasible(SeedingConflict):
+    """The opposite-side equations are proven to have no solution.
+
+    ``face_ids`` are the faces whose equations contradict each other and
+    ``edge_ids`` the edges on the contradicting sides.
+    """
+
+    def __init__(self, message: str, *, face_ids: Sequence[int] = (),
+                 edge_ids: Sequence[int] = ()) -> None:
+        super().__init__(message)
+        self.face_ids = tuple(face_ids)
+        self.edge_ids = tuple(edge_ids)
+
+
+def _exhausted(message: str) -> SeedingConflict:
+    """A refusal that means the repair gave up, not that a cause is known."""
+
+    error = SeedingConflict(message)
+    error._repair_exhausted = True
+    return error
 
 
 @dataclass
@@ -506,39 +530,46 @@ def solve_seeding(
     # Under a uniform field this is length divided by a constant, so the
     # ordering -- and therefore the resulting mesh -- is unchanged.
     sweeps = 0
-    for sweeps in range(1, max_sweeps + 1):
-        if cancellation_check is not None:
-            cancellation_check("global seed compatibility and growth")
-        changed = False
-        for face in faces:
-            sides = face.sides()
-            for first, second in ((0, 2), (1, 3)):
-                if _repair_axis(
-                    face,
-                    sides[first],
-                    sides[second],
-                    union=union,
-                    counts=counts,
-                    locked=locked,
-                    demands=demands,
-                    max_divisions=max_divisions,
-                ):
-                    changed = True
-        if maximum_adjacent_growth is not None:
-            changed |= _repair_composite_growth(
-                faces, composite_structured_faces, union, counts, locked,
-                demands, maximum_adjacent_growth, max_divisions,
+    try:
+        for sweeps in range(1, max_sweeps + 1):
+            if cancellation_check is not None:
+                cancellation_check("global seed compatibility and growth")
+            changed = False
+            for face in faces:
+                sides = face.sides()
+                for first, second in ((0, 2), (1, 3)):
+                    if _repair_axis(
+                        face,
+                        sides[first],
+                        sides[second],
+                        union=union,
+                        counts=counts,
+                        locked=locked,
+                        demands=demands,
+                        max_divisions=max_divisions,
+                    ):
+                        changed = True
+            if maximum_adjacent_growth is not None:
+                changed |= _repair_composite_growth(
+                    faces, composite_structured_faces, union, counts, locked,
+                    demands, maximum_adjacent_growth, max_divisions,
+                )
+                changed |= _repair_growth(geometry, faces, union, counts, locked,
+                                          maximum_adjacent_growth, max_divisions)
+            if not changed:
+                break
+        else:
+            raise _exhausted(
+                f"edge seeding did not settle within {max_sweeps} sweeps; the "
+                "faces form a constraint cycle that keeps forcing refinement. "
+                "Pin division counts with overrides, or split the offending faces."
             )
-            changed |= _repair_growth(geometry, faces, union, counts, locked,
-                                      maximum_adjacent_growth, max_divisions)
-        if not changed:
-            break
-    else:
-        raise SeedingConflict(
-            f"edge seeding did not settle within {max_sweeps} sweeps; the "
-            "faces form a constraint cycle that keeps forcing refinement. "
-            "Pin division counts with overrides, or split the offending faces."
-        )
+    except SeedingConflict as error:
+        # Reached only where seeding refuses anyway, so successful requests
+        # never run the exact check.
+        if getattr(error, "_repair_exhausted", False):
+            _refuse_if_infeasible(faces, union, counts, locked, cancellation_check)
+        raise
 
     divisions = {edge_id: counts[union.find(edge_id)] for edge_id in edges}
     _verify(geometry, faces, divisions)
@@ -547,6 +578,53 @@ def solve_seeding(
         sweeps=sweeps,
         classes={edge_id: union.find(edge_id) for edge_id in edges},
         size_field=size_field,
+    )
+
+
+def _refuse_if_infeasible(faces, union, counts, locked, cancellation_check) -> None:
+    """Replace an exhausted repair by a proof that no counts exist, if there is one."""
+
+    equations = []
+    owners = []
+    for face in faces:
+        sides = face.sides()
+        for first, second in ((0, 2), (1, 3)):
+            terms: Dict[int, int] = {}
+            constant = 0
+            for sign, index in ((1, first), (-1, second)):
+                for item in sides[index]:
+                    root = union.find(item.edge)
+                    if locked[root]:
+                        constant += sign * counts[root]
+                    else:
+                        terms[root] = terms.get(root, 0) + sign
+            terms = {root: value for root, value in terms.items() if value}
+            if terms or constant:
+                equations.append((terms, constant))
+                owners.append((
+                    face.id,
+                    tuple(item.edge for item in sides[first]),
+                    tuple(item.edge for item in sides[second]),
+                ))
+    check = None if cancellation_check is None else (
+        lambda: cancellation_check("seeding feasibility"))
+    found = contradictory_equations(equations, check=check)
+    if found is None:
+        return
+    chosen = [owners[index] for index in found]
+    face_ids = sorted({face_id for face_id, _, _ in chosen})
+    edge_ids = sorted({edge for _, left, right in chosen for edge in left + right})
+    detail = "; ".join(
+        f"face {face_id}: edges {list(left)} against edges {list(right)}"
+        for face_id, left, right in chosen[:8])
+    if len(chosen) > 8:
+        detail += f"; and {len(chosen) - 8} more"
+    raise SeedingInfeasible(
+        f"edge seeding has no solution: the opposite-side equations of faces {face_ids} "
+        "cannot all hold with at least one division per edge, given the counts shared "
+        f"through other faces and any pinned counts ({detail}). Split one of these "
+        "faces, change its corners, or relax pinned divisions.",
+        face_ids=face_ids, edge_ids=edge_ids,
     )
 
 
@@ -582,7 +660,7 @@ def _repair_composite_growth(faces, admitted, union, counts, locked, demands, li
                         f"face {face.id} composite growth requires refinement of pinned edge {edge}")
                 wanted = int(np.ceil(demands[edge] / (limit * small)))
                 if wanted > maximum:
-                    raise SeedingConflict(f"composite growth exceeded {maximum} divisions per edge")
+                    raise _exhausted(f"composite growth exceeded {maximum} divisions per edge")
                 if wanted > counts[root]:
                     counts[root] = wanted
                     changed = True
@@ -641,7 +719,7 @@ def _repair_growth(geometry, faces, union, counts, locked, limit, maximum):
                         chosen = min(roots, key=lambda root: (counts[root], root))
                         counts[chosen] += 1
                         if counts[chosen] > maximum:
-                            raise SeedingConflict(f"growth seeding exceeded {maximum} divisions per edge")
+                            raise _exhausted(f"growth seeding exceeded {maximum} divisions per edge")
                         total = sum(counts[union.find(item.edge)] for item in side)
                         changed = True
     return changed
@@ -703,7 +781,7 @@ def _repair_axis(
         )
         counts[chosen] += 1
         if counts[chosen] > max_divisions:
-            raise SeedingConflict(
+            raise _exhausted(
                 f"edge seeding exceeded {max_divisions} divisions on one edge "
                 f"while repairing face {face.id}; the model is over-constrained."
             )

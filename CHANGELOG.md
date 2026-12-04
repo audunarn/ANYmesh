@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
+  no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
+  "did not settle within N sweeps". The check runs only after the repair has given up; successful requests are
+  unchanged, and a system not proven infeasible keeps the previous refusal.
 - Native point location failures ("native point location did not converge" / "left the super-triangle"): the
   compiled in-circle and orientation filters now bound roundoff from the determinant they evaluate, before any
   cancellation, so almost collinear stations are no longer certified with a wrong sign.

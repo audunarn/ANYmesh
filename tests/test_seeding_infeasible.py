@@ -1,0 +1,166 @@
+"""M3a-2: contradictory opposite-side equations are refused as such, not as a sweep cap."""
+
+from __future__ import annotations
+
+import itertools
+import math
+import random
+
+import pytest
+
+from anygeometry.model import GeometryModel
+from anygeometry.surfaces import Plane
+
+import anymesher.seeding as seeding_module
+from anymesher import generate_mesh, refine_at, solve_seeding
+from anymesher.seeding import SeedingConflict
+
+R, A, H = 0.010, 0.040, 0.160  # end radius, half slot length, half plate width
+YB, C = A - R, math.cos(math.radians(45.0))
+
+
+def contradictory_equations(equations):
+    from anymesher._seeding_feasibility import contradictory_equations as check
+    return check(equations)
+
+
+def slot_plate(drops=None):
+    """Four quads beside a rounded slot and four pentagons round its ends.
+
+    ``drops`` gives, per pentagon, which of its five turns is not a corner;
+    ``None`` keeps the corners ANYgeometry picks, which contradict each other.
+    """
+    g = GeometryModel()
+    points, edges = {}, {}
+
+    def point(p):
+        key = (round(p[0], 9), round(p[1], 9))
+        if key not in points:
+            points[key] = g.add_point(p[0], p[1], 0.0)
+        return points[key], key
+
+    def edge(spec):
+        a, ka = point(spec[1])
+        if spec[0] == "L":
+            b, kb = point(spec[2])
+            key = ("L", frozenset((ka, kb)))
+            if key not in edges:
+                edges[key] = g.add_line(a, b)
+        else:
+            m, km = point(spec[2])
+            b, kb = point(spec[3])
+            key = ("A", frozenset((ka, kb)), km)
+            if key not in edges:
+                edges[key] = g.add_arc(a, m, b)
+        return edges[key]
+
+    quadrant = [
+        [("L", (R, 0), (H, 0)), ("L", (H, 0), (H, YB)), ("L", (H, YB), (R, YB)), ("L", (R, YB), (R, 0))],
+        [("A", (R, YB), (R * C, YB + R * C), (0, A)), ("L", (0, A), (0, H)), ("L", (0, H), (H, H)),
+         ("L", (H, H), (H, YB)), ("L", (H, YB), (R, YB))],
+    ]
+    plane = Plane((-H, -H, 0.0), (2 * H, 0.0, 0.0), (0.0, 2 * H, 0.0))
+    pentagon = 0
+    for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+        for spec in quadrant:
+            ids = [edge(tuple([e[0]] + [(sx * p[0], sy * p[1]) for p in e[1:]])) for e in spec]
+            if sx * sy < 0:
+                ids.reverse()
+            face = g.add_face(ids, surface=plane)
+            if len(ids) == 5:
+                if drops is not None:
+                    loop = g.faces[face].loop
+                    g.remove_face(face)
+                    g.add_face_from_loop(
+                        loop, tuple(k for k in range(5) if k != drops[pentagon]), surface=plane)
+                pentagon += 1
+    return g
+
+
+@pytest.mark.parametrize("request_mesh", [
+    lambda g: solve_seeding(g, target_size=0.03),
+    lambda g: generate_mesh(g, target_size=0.03, strategy="auto"),
+    lambda g: generate_mesh(g, target_size=0.03, strategy="native",
+                            refinements=[refine_at((0.0, A, 0.0), 0.01, radius=0.04)]),
+], ids=["solve_seeding", "auto", "native-refined"])
+def test_contradictory_slot_faces_are_named(request_mesh):
+    # PR B changes which of these requests still refuse.
+    with pytest.raises(Exception) as caught:
+        request_mesh(slot_plate())
+    error = caught.value
+    refusal = error if isinstance(error, SeedingConflict) else error.__cause__
+    assert "did not settle" not in str(error)
+    assert type(refusal).__name__ == "SeedingInfeasible"
+    assert "no solution" in str(refusal)
+    assert len(refusal.face_ids) == 2
+    assert set(refusal.face_ids) <= set(slot_plate().faces)
+    assert refusal.edge_ids
+    for face_id in refusal.face_ids:
+        assert f"face {face_id}:" in str(refusal)
+
+
+def test_successful_seeding_never_runs_the_check(monkeypatch):
+    calls = []
+    monkeypatch.setattr(seeding_module, "_refuse_if_infeasible", lambda *a: calls.append(a))
+    solve_seeding(slot_plate((2, 2, 2, 2)), target_size=0.03)
+    assert calls == []
+
+
+def test_all_corner_choices():
+    """Of the 625 corner choices 595 seed and 30 are reported as having no solution."""
+    from anymesher.seeding import SeedingInfeasible
+
+    solved = infeasible = 0
+    for drops in itertools.product(range(5), repeat=4):
+        g = slot_plate(drops)
+        try:
+            solve_seeding(g, target_size=0.03)
+        except SeedingInfeasible:
+            infeasible += 1
+        else:
+            solved += 1
+    assert (solved, infeasible) == (595, 30)
+
+
+def test_check_agrees_with_exhaustive_search():
+    """Small random systems: never report one that has an integer solution."""
+    rng = random.Random(20261204)
+    reported = solvable = 0
+    for _ in range(1500):
+        width = rng.randint(1, 4)
+        equations = []
+        for _ in range(rng.randint(1, 4)):
+            terms = {v: rng.choice((-2, -1, 1, 2)) for v in range(width) if rng.random() < 0.6}
+            constant = rng.randint(-4, 4)
+            if terms or constant:
+                equations.append((terms, constant))
+        found = contradictory_equations(equations)
+        witness = any(
+            all(sum(c * n[v] for v, c in terms.items()) + k == 0 for terms, k in equations)
+            for n in itertools.product(range(1, 8), repeat=width))
+        solvable += witness
+        if found is not None:
+            reported += 1
+            assert not witness, equations
+            kept = [equations[i] for i in found]
+            assert contradictory_equations(kept) is not None
+            for drop in range(len(kept)):
+                assert contradictory_equations(kept[:drop] + kept[drop + 1:]) is None, equations
+    assert reported > 100 and solvable > 100
+
+
+def test_rationally_solvable_system_is_not_reported():
+    # 2 n = 3 has no integer solution; the check does not claim it.
+    assert contradictory_equations([({0: 2}, -3)]) is None
+
+
+def test_growing_pair_is_infeasible():
+    # n0 = n2 + n1 and n1 = n3 + n0 force n2 + n3 = 0.
+    assert contradictory_equations(
+        [({0: 1, 1: -1, 2: -1}, 0), ({1: 1, 0: -1, 3: -1}, 0)]) == (0, 1)
+
+
+def test_exhausted_but_unproven_refusal_is_unchanged(monkeypatch):
+    monkeypatch.setattr(seeding_module, "contradictory_equations", lambda *a, **k: None)
+    with pytest.raises(SeedingConflict, match="did not settle"):
+        solve_seeding(slot_plate(), target_size=0.03)
