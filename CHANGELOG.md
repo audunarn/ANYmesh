@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Changed result for requests that refused before (owner decision 2026-12-04):** when mapped-face seeding is proven
+  to have no solution, an explicit non-strict `native` request retries once with its planar faces released (recorded
+  in `hybrid_diagnostics["seeding_release"]`), and non-strict linear Automatic recovery tries `quad_first` instead
+  of continuing to its triangle recipe. Strict-method requests and direct `auto` hybrid calls still refuse.
+  The Automatic fallback applies only when the request turns the automatic structural connections off (quad-first makes
+  none) and holds no one-shot values. Like the existing recovery routes it drops `structured_options`; an explicit
+  `quality_options` still applies. A request with any control quad-first would not
+  honour (strict certification, audit policy, change set, supplied seeding, non-default native options,
+  `recombine=False`, a native backend other than `auto`/`python`) keeps the refusal.
+  So does any request value that is not an exact built-in type or a library option class (NumPy values included).
+  - **Known limits (owner accepted 2026-12-04).** With cylinder ring stations, the ringed attempt is retried without rings
+    only before the final quality gate, so the fallback can refuse a requested quality policy that the unringed mesh would
+    meet (follow-up: move the ring retry past that gate). Library option objects are trusted as built: the value check does
+    not look inside them, and a `quality_options` mapping holding a `MeshQualityPolicy` keeps the refusal.
+  Automatic's `layout_policy="existing"` counts as no choice: the fallback uses quad-first's adaptive layout.
 - Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
   no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
   "did not settle within N sweeps". The check runs only after the repair has given up; successful requests are
