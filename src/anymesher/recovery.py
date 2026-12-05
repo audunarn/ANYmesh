@@ -21,12 +21,14 @@ except ImportError:  # Older supported ANYgeometry builds predate schema 6.
 
 from .errors import MeshError, StructuredQualityRejected, NativeSurfaceUnsupported
 from .quad.validate import QuadQualityRejected
-from .hybrid import HybridMeshResult, generate_hybrid_mesh_result
+from .hybrid import (HybridMeshResult, _requested_quality, generate_hybrid_mesh_result,
+                     validate_mesh_quality)
 from .quality import verify_mesh_quality
 from .quad.front import FrontNoCandidate, FrontRejected
 from .quad.public_integration import QuadCapabilityMissing, QuadPublicUnsupported
 from .s3_quality import S3QualityError
 from .s3_repair import S3RepairError
+from .seeding import SeedingConflict, SeedingInfeasible
 from ._stage_cancellation import _StageCancelled
 
 
@@ -109,6 +111,144 @@ _RECOVERABLE = (
     QuadPublicUnsupported,
     QuadCapabilityMissing,
 )
+
+
+def _entry_quality(options: Mapping[str, Any]) -> dict[str, Any]:
+    """The requested quality policies, copied before any mesher or callback runs."""
+
+    from .structured import StructuredMeshingOptions
+
+    copies = {}
+    for name in ("quality_options", "structured_options"):
+        value = options.get(name)
+        try:
+            copies[name] = None if value is None else StructuredMeshingOptions.create(value)
+        except Exception:  # invalid options are the mesher's to refuse, where it always did
+            copies[name] = value
+    return copies
+
+
+def _candidate_quality(entry: Mapping[str, Any], recipe: Mapping[str, Any]) -> Any:
+    """The policy the recipe's finished mesh must meet, as it was given at entry."""
+
+    given = {name: entry[name] if recipe.get(name) is not None else None for name in entry}
+    return _requested_quality(given["quality_options"], recipe.get("quad_options"), given["structured_options"])
+
+
+def _seeding_infeasibility(error: BaseException) -> bool:
+    """Whether a refusal is a proven contradiction in mapped-face seeding."""
+
+    return isinstance(error, SeedingInfeasible) or isinstance(error.__cause__, SeedingInfeasible)
+
+
+def _requested_route(options: Mapping[str, Any]) -> str:
+    """``_route_name`` spelled as the hybrid mesher reads it (it ignores case and blanks)."""
+
+    return _route_name(options).strip().lower()
+
+
+# Request controls the quad-first recipe honours, or that carry no result contract.
+# ``structured_options`` and ``_native_surface_options`` are dropped, as by every
+# other recovery recipe.  Owner decision 2026-12-04: Automatic's
+# ``layout_policy="existing"`` is no choice, so quad-first takes its adaptive
+# layout; and the fallback runs only where no native backend is required, because
+# quad-first uses the Python one.
+# Any control not listed or judged below keeps the refusal.
+_FALLBACK_NEUTRAL = frozenset({
+    "target_size", "strategy", "overrides", "beam_edges", "beam_offsets", "member_ids",
+    "face_ids", "refinements", "order", "quality_options",
+    "structural_preparation", "qualified_s3", "overlap_policy", "mutation_policy",
+    "cancellation_check", "structured_options", "_native_surface_options",
+    "quad_t3_minimum_angle", "quad_t3_angle_action",
+})
+
+
+def _exact_request_value(value: Any) -> bool:
+    """Whether a value can be read again unchanged (decision 2026-12-04).
+
+    Only exact built-in types and the library's own option classes, containers
+    included; subclasses, iterators, NumPy values and any other object do not
+    qualify, so such a request keeps its refusal.
+    """
+
+    from .hybrid import CertificationMode, GeometryMutationPolicy, MeshingStrategy, OverlapPolicy
+    from .native_v2 import NativeMeshingOptions
+    from .preparation import StructuralPreparationOptions
+    from .refinement import Refinement
+    from .structured import StructuredMeshingOptions
+
+    kind = type(value)
+    if kind in (type(None), bool, int, float, str):
+        return True
+    if kind in (tuple, list, set, frozenset):
+        return all(_exact_request_value(item) for item in value)
+    if kind is dict:
+        return all(_exact_request_value(item) for pair in value.items() for item in pair)
+    return kind in (CertificationMode, GeometryMutationPolicy, MeshingStrategy, OverlapPolicy,
+                    NativeMeshingOptions, StructuralPreparationOptions, Refinement, StructuredMeshingOptions)
+
+
+def _seeding_fallback_applies(first: Mapping[str, Any]) -> bool:
+    """Whether Automatic may hand this request to quad_first without losing part of it."""
+
+    try:
+        return _quad_first_honours(first)
+    except Exception:  # an invalid control is the mesher's to refuse, where it always did
+        return False
+
+
+def _quad_first_honours(first: Mapping[str, Any]) -> bool:
+
+    from .native_v2 import NativeMeshingOptions
+    from .preparation import StructuralPreparationOptions
+
+    if _requested_route(first) != "auto" or first.get("order", "linear") != "linear":
+        return False
+    # A value the first attempt could use up or change must not be handed on.
+    # The callback is called, not read.
+    if not all(_exact_request_value(value) for name, value in first.items() if name != "cancellation_check"):
+        return False
+    judged = {
+        # No quad-first geometry audit exists.
+        "certification_mode": lambda value: str(getattr(value, "value", value)).strip().lower()
+                                            in ("none", "interactive"),
+        "recombine": lambda value: value is True,
+        "layout_policy": lambda value: value in (None, "existing"),
+        "native_backend": lambda value: value is None or (
+            isinstance(value, str) and value.strip().lower() in ("auto", "python")),
+        "native_options": lambda value: NativeMeshingOptions.coerce(value) == NativeMeshingOptions.coerce(None),
+    }
+    for name, value in first.items():
+        if name in _FALLBACK_NEUTRAL:
+            continue
+        if name in judged:
+            if not judged[name](value):
+                return False
+        elif value is not None:  # seeding, change_set, audit_policy, quad and approximation controls
+            return False
+    # The quad pipeline makes no automatic connections, so none may be asked for.
+    # Leaving the option out asks for all of them.
+    preparation = StructuralPreparationOptions.create(first.get("structural_preparation"))
+    return not (preparation.automatic_face_connections
+                or preparation.automatic_member_connections
+                or preparation.automatic_member_sheet_connections)
+
+
+def _seeding_fallback_recipe(first: Mapping[str, Any]) -> dict[str, Any]:
+    """The quad-first request tried when Automatic's seeding equations have no solution."""
+
+    from .quad.options import QuadMeshingOptions
+
+    recipe = dict(first)
+    recipe.pop("_native_surface_options", None)
+    recipe.update(
+        strategy="native",
+        quad_options=QuadMeshingOptions(quality_model="shape_jacobian"),
+        layout_policy="adaptive",
+        structured_options=None,
+        native_backend="python",
+    )
+    return recipe
 
 
 def _route_name(options: Mapping[str, Any]) -> str:
@@ -371,6 +511,7 @@ def generate_automatic_mesh_result(
         None if policy.max_seconds is None else monotonic() + policy.max_seconds
     )
 
+    entry_quality = _entry_quality(meshing_options)
     original_callback = meshing_options.get("cancellation_check")
     callback_error = None
     from anygeometry import is_cancellation_signal
@@ -404,6 +545,16 @@ def generate_automatic_mesh_result(
         recipes = original_recipes[:1]
     else:
         recipes = _prefer_analytic_trim_recipe(geometry, first, original_recipes)
+    # Only an explicit, non-strict native request may drop mapped equations; a
+    # native recipe inside another request's chain keeps refusing.
+    if policy.strict_method or _requested_route(first) != "native":
+        for _method, recipe in recipes:
+            if _requested_route(recipe) == "native":
+                recipe["_release_planar_on_infeasible"] = False
+    # Judged on the caller's own values: ``first`` already holds face_ids as a tuple.
+    seeding_fallback_allowed = not policy.strict_method and _seeding_fallback_applies(meshing_options)
+    seeding_refusal: Exception | None = None
+    fallback_recipe: dict[str, Any] | None = None
     speculate = _speculates_explicit_quad_first(policy, first, original_recipes, recipes)
     native_hint = (not policy.strict_method and curvilinear_recovery_selection is None
                    and recipes[0][0] == "native" and original_recipes[0][0] == "auto")
@@ -454,6 +605,7 @@ def generate_automatic_mesh_result(
     admission_error: S3QualityError | None = None
     inspectable_result: HybridMeshResult | None = None
     inspectable_method: str | None = None
+    inspectable_recipe: Mapping[str, Any] | None = None
     inspection_reason: str | None = None
     if native_hint and _straight_sided_coons_faces(geometry, first.get("face_ids")):
         # The speculative recipe targets analytic trims and topology-backed sweeps.
@@ -464,7 +616,9 @@ def generate_automatic_mesh_result(
         attempts.append({"method": "native", "status": "rejected", "error_type": "NativeSurfaceUnsupported",
                          "reason": str(first_recoverable), "problem_element_ids": []})
         recipes = recipes[1:]
-    for method, recipe in recipes:
+    pending = list(recipes)
+    while pending:
+        method, recipe = pending.pop(0)
         check_budget(f"automatic meshing: {method}")
         # No deadline adds no executable callback to owner proofs. Only the
         # owner's exact live signal is passive; arbitrary callables retain the
@@ -480,8 +634,37 @@ def generate_automatic_mesh_result(
             # Check elapsed time/passive state after work without executing
             # arbitrary caller code after the engine's final proof frontier.
             check_budget("automatic meshing candidate complete", invoke_callback=False)
-        except MeshError as error:
+        except (MeshError, SeedingConflict) as error:
             if error is callback_error:
+                raise
+            if seeding_fallback_allowed and _seeding_infeasibility(error):
+                # Automatic has no quad-first step of its own.  Its native
+                # recipe is skipped: it would publish an all-triangle mesh.
+                seeding_refusal = error
+                seeding_fallback_allowed = False
+                attempts.append({
+                    "method": method,
+                    "status": "rejected",
+                    "error_type": type(error).__name__,
+                    "reason": str(error),
+                    "problem_element_ids": [],
+                })
+                fallback_recipe = _seeding_fallback_recipe(first)
+                if fallback_recipe.get("quality_options") is not None:
+                    # The caller's mapping may have changed since the request was made.
+                    fallback_recipe["quality_options"] = entry_quality["quality_options"]
+                pending = [("quad_first", fallback_recipe)]
+                continue
+            if recipe is fallback_recipe:
+                note = f"Automatic tried quad_first after: {seeding_refusal}"
+                if not isinstance(error, MeshError):
+                    seeding_refusal.add_note(f"Automatic also tried quad_first, which refused: {error}")
+                    raise seeding_refusal from error
+                if not isinstance(error, _RECOVERABLE):
+                    # Could be a cancellation: it keeps its own type.
+                    error.add_note(note)
+                    raise
+            elif not isinstance(error, MeshError):
                 raise
             mapped_rejection = (
                 method == "mapped"
@@ -499,6 +682,7 @@ def generate_automatic_mesh_result(
             if inspectable_result is None and isinstance(candidate, HybridMeshResult):
                 inspectable_result = candidate
                 inspectable_method = method
+                inspectable_recipe = recipe
             admission = getattr(error, "admission", None)
             failing_ids = (
                 [] if admission is None else [
@@ -531,6 +715,7 @@ def generate_automatic_mesh_result(
             if inspectable_result is None:
                 inspectable_result = result
                 inspectable_method = method
+                inspectable_recipe = recipe
                 inspection_reason = reason
             if first_recoverable is None:
                 first_recoverable = MeshError(reason)
@@ -548,7 +733,9 @@ def generate_automatic_mesh_result(
         # preferred recipe without solver admission, then publish it only as an
         # inspection artifact. This path is deliberately last, not a fallback
         # solver route.
-        method, recipe = recipes[0]
+        method, recipe = (recipes[0] if fallback_recipe is None
+                          else ("quad_first", fallback_recipe))
+        candidate_recipe = recipe if inspectable_recipe is None or inspectable_result is None else inspectable_recipe
         candidate = inspectable_result
         if candidate is not None and inspectable_method is not None:
             method = inspectable_method
@@ -563,19 +750,42 @@ def generate_automatic_mesh_result(
                 check_budget("inspection candidate complete", invoke_callback=False)
             except _RECOVERABLE:
                 candidate = None
+            except (MeshError, SeedingConflict) as error:
+                if getattr(error, "_requested_quality_rejection", False):
+                    check_budget("inspection candidate complete", invoke_callback=False)
+                    refusal = seeding_refusal or first_recoverable
+                    refusal.add_note(f"No inspection mesh was published: {error}")
+                    raise refusal
+                if seeding_refusal is not None:
+                    error.add_note(f"Automatic tried quad_first after: {seeding_refusal}")
+                raise
         if candidate is not None:
             check_budget("inspection publication start", invoke_callback=False)
+            # A carried mesh left its recipe by a refusal, before the final
+            # quality gate; every candidate is held to the request as given.
+            try:
+                validate_mesh_quality(
+                    None, candidate.mesh, quality_options=_candidate_quality(entry_quality, candidate_recipe))
+            except MeshError as error:
+                if not getattr(error, "_requested_quality_rejection", False):
+                    raise
+                check_budget("inspection publication start", invoke_callback=False)
+                refusal = seeding_refusal or first_recoverable
+                refusal.add_note(f"No inspection mesh was published: {error}")
+                raise refusal
             quality = verify_mesh_quality(candidate.mesh)
             check_budget("inspection quality complete", invoke_callback=False)
             attempts.append({
                 "method": method,
                 "status": "inspection_only",
                 "problem_element_ids": sorted(set(quality.poor_element_ids) | set(
-                    attempts[0].get("problem_element_ids", ())
+                    # After a seeding fallback the first attempt never built a mesh.
+                    attempts[0 if fallback_recipe is None else -1].get("problem_element_ids", ())
                 )),
                 "quality_warnings": list(quality.warnings),
                 "reason": (
-                    str(admission_error) if admission_error is not None
+                    attempts[-1]["reason"] if fallback_recipe is not None
+                    else str(admission_error) if admission_error is not None
                     else inspection_reason
                 ),
             })
@@ -584,6 +794,10 @@ def generate_automatic_mesh_result(
             )
             candidate.mesh.hybrid_diagnostics["automation"] = selected.to_dict()
             return selected
+    if seeding_refusal is not None:
+        seeding_refusal.add_note(
+            f"Automatic also tried quad_first, which refused: {attempts[-1].get('reason')}")
+        raise seeding_refusal
     if first_recoverable is not None:
         raise first_recoverable
     raise MeshError("automatic meshing exhausted all supported routes")

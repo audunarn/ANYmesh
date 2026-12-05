@@ -16,6 +16,7 @@ from collections.abc import Callable
 from copy import copy as shallow_copy, deepcopy
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import partial
 from time import perf_counter
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -98,7 +99,7 @@ from .quad.state import QuadMeshState
 from .quad.validate import QuadQualityRejected, validate_planar_quad_result
 from .s3_production import prepare_qualified_s3_mesh
 from .s3_repair import S3RepairError
-from .seeding import Seeding, edge_distribution, solve_seeding
+from .seeding import Seeding, SeedingConflict, SeedingInfeasible, edge_distribution, solve_seeding
 from .serialize import mesh_from_dict, mesh_to_dict
 from .structural_pipeline import (
     GeometryMutationPolicy,
@@ -6530,11 +6531,21 @@ def validate_mesh_quality(
     if cancellation_check is not None:
         poll("mesh quality validation complete")
     if not report["accepted"]:
-        raise MeshError(
+        rejection = MeshError(
             "explicit mesh quality policy failed: "
             + str(report["violation_counts"])
             + "; growth violations=" + str(report["growth_violation_count"]))
+        rejection._requested_quality_rejection = True
+        raise rejection
     return report
+
+
+def _requested_quality(quality_options, quad_options, structured_options):
+    """The quality policy a request asks its finished mesh to meet, or ``None``."""
+
+    if quality_options is None and quad_options is not None:
+        return structured_options
+    return quality_options
 
 
 def _admit_requested_quality(function):
@@ -6542,9 +6553,8 @@ def _admit_requested_quality(function):
     from functools import wraps
     @wraps(function)
     def admitted(*args, quality_options=None, **kwargs):
-        requested = quality_options
-        if requested is None and kwargs.get("quad_options") is not None:
-            requested = kwargs.get("structured_options")
+        requested = _requested_quality(
+            quality_options, kwargs.get("quad_options"), kwargs.get("structured_options"))
         options = None if requested is None else StructuredMeshingOptions.create(requested)
         result = function(*args, **kwargs)
         if options is not None:
@@ -6603,6 +6613,7 @@ def generate_hybrid_mesh_result(
     _respect_native_growth_limit: bool = False,
     _independent_beams: bool = True,
     _nurbs_tensor: str | None = None,
+    _release_planar_on_infeasible: bool = True,
 ) -> HybridMeshResult | _HybridCandidateContext:
     """Generate a model-bound mapped/native mesh from an explicit ownership policy.
 
@@ -6630,6 +6641,10 @@ def generate_hybrid_mesh_result(
             f"unknown element order {order!r}; expected one of {', '.join(ELEMENT_ORDERS)}"
         )
     strategy = _enum_value(strategy, MeshingStrategy, "meshing strategy")
+    # Judged on the request as given, before any internal re-routing: only a plain
+    # native request may release, and so may the passes it starts itself.
+    may_release = (_release_planar_on_infeasible and quad_options is None
+                   and strategy is MeshingStrategy.NATIVE)
     certification_mode = _enum_value(
         certification_mode, CertificationMode, "certification mode"
     )
@@ -6993,6 +7008,7 @@ def generate_hybrid_mesh_result(
         _check_cancellation(cancellation_check, "quad-mixed:legacy")
         legacy_result = generate_hybrid_mesh_result(
             source_geometry,
+            _release_planar_on_infeasible=may_release,
             geometry_approximation_error=geometry_approximation_error,
             target_size=target_size,
             strategy=strategy,
@@ -7106,6 +7122,7 @@ def generate_hybrid_mesh_result(
                 beam_overrides[int(edge_id)] = (len(chain) - 1) // station_stride
         beam_result = generate_hybrid_mesh_result(
             source_geometry,
+            _release_planar_on_infeasible=may_release,
             geometry_approximation_error=geometry_approximation_error,
             target_size=target_size,
             # The beam pass owns no faces: it must not re-enter SmartMapped.
@@ -7523,6 +7540,7 @@ def generate_hybrid_mesh_result(
     phase_seconds["geometry_and_preflight"] = perf_counter() - preflight_started
 
     seeding_started = perf_counter()
+    seeding_release = None
     supplied_seeding = seeding is not None
     size_field = (
         seeding.size_field
@@ -7543,21 +7561,38 @@ def generate_hybrid_mesh_result(
                         f"structured seed solution for edge {edge_id} ({divisions}) "
                         f"conflicts with explicit override {previous}"
                     )
-        seeding = solve_seeding(
+        released = (native_faces if
+            order == "linear" and native_options.point_placement == "frontal_delaunay"
+            else (tuple(face_id for face_id in native_faces
+                        if _native_planar_support(geometry, face_id) is not None)
+                  if not size_field.zones else ()))
+        solve = partial(
+            solve_seeding,
             geometry,
             size_field=size_field,
             overrides=effective_overrides,
             edge_ids=edges,
-            unstructured_face_ids=(native_faces if
-                order == "linear" and native_options.point_placement == "frontal_delaunay"
-                else (tuple(face_id for face_id in native_faces
-                            if _native_planar_support(geometry, face_id) is not None)
-                      if not size_field.zones else ())),
             maximum_adjacent_growth=(None if structured_report is not None else
                 (_native_surface_options.max_element_growth
                  if _native_surface_options is not None else None)),
             cancellation_check=cancellation_check,
         )
+        try:
+            seeding = solve(unstructured_face_ids=released)
+        except SeedingInfeasible as refusal:
+            # Only a request that would be refused gets here.  Unstructured planar
+            # faces need no opposite-side equations, so an explicit native
+            # request may drop theirs and try once more.
+            planar = tuple(face_id for face_id in native_faces
+                           if face_id not in released
+                           and _native_planar_support(geometry, face_id) is not None)
+            if not (may_release and planar):
+                raise
+            try:
+                seeding = solve(unstructured_face_ids=(*released, *planar))
+            except SeedingConflict as retry_error:
+                raise refusal from retry_error
+            seeding_release = {"released_faces": list(planar), "reason": str(refusal)}
     phase_seconds["seeding"] = perf_counter() - seeding_started
     _check_cancellation(cancellation_check, "hybrid seeding complete")
 
@@ -7955,6 +7990,8 @@ def generate_hybrid_mesh_result(
     )
     if geometry_approximation_error is not None:
         candidate.extra_diagnostics['geometry_approximation_error'] = geometry_approximation_error
+    if seeding_release is not None:
+        candidate.extra_diagnostics['seeding_release'] = seeding_release
     if _defer_finalization:
         # Deferred candidate generation: the caller owns candidate selection
         # and applies connectivity exactly once, to the selected candidate
@@ -8036,6 +8073,7 @@ def generate_hybrid_mesh_result(
 
     fallback = _adopt(generate_hybrid_mesh_result(
         source_geometry,
+        _release_planar_on_infeasible=may_release,
         geometry_approximation_error=geometry_approximation_error,
         target_size=target_size,
         strategy=MeshingStrategy.AUTO,
@@ -8122,6 +8160,7 @@ def generate_hybrid_mesh_result(
         else:
             refined = _adopt(generate_hybrid_mesh_result(
                 source_geometry,
+                _release_planar_on_infeasible=may_release,
                 geometry_approximation_error=geometry_approximation_error,
                 target_size=target_size,
                 strategy=MeshingStrategy.AUTO,
@@ -8166,6 +8205,7 @@ def generate_hybrid_mesh_result(
             else:
                 conservative = _adopt(generate_hybrid_mesh_result(
                     source_geometry,
+                    _release_planar_on_infeasible=may_release,
                     geometry_approximation_error=geometry_approximation_error,
                     target_size=target_size,
                     strategy=MeshingStrategy.AUTO,
@@ -8246,6 +8286,7 @@ def generate_hybrid_mesh_result(
             # for S3 only once selected, below.
             growth_limited = _adopt(generate_hybrid_mesh_result(
                 source_geometry,
+                _release_planar_on_infeasible=may_release,
                 geometry_approximation_error=geometry_approximation_error,
                 target_size=target_size,
                 strategy=MeshingStrategy.AUTO,

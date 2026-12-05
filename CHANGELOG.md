@@ -8,6 +8,25 @@
   fail later with other errors, and the same message remains possible if the uv chart merges very short segments.
   A request that succeeded before while the discarded fallback had reserved a shared-edge node id may now get
   different node numbering.
+- **Changed result for requests that refused before (owner decision 2026-12-04):** when mapped-face seeding is proven
+  to have no solution, an explicit non-strict `native` request retries once with its planar faces released (recorded
+  in `hybrid_diagnostics["seeding_release"]`), and non-strict linear Automatic recovery tries `quad_first` instead
+  of continuing to its triangle recipe. Strict-method requests and direct `auto` hybrid calls still refuse.
+  The Automatic fallback applies only when the request turns the automatic structural connections off (quad-first makes
+  none) and holds no one-shot values. Like the existing recovery routes it drops `structured_options`; an explicit
+  `quality_options` still applies. A request with any control quad-first would not
+  honour (strict certification, audit policy, change set, supplied seeding, non-default native options,
+  `recombine=False`, a native backend other than `auto`/`python`) keeps the refusal.
+  So does any request value that is not an exact built-in type or a library option class (NumPy values included).
+  - **Known limits (owner accepted 2026-12-04).** With cylinder ring stations, the ringed attempt is retried without rings
+    only before the final quality gate, so the fallback can refuse a requested quality policy that the unringed mesh would
+    meet (follow-up: move the ring retry past that gate). Library option objects are trusted as built: the value check does
+    not look inside them, and a `quality_options` mapping holding a `MeshQualityPolicy` keeps the refusal.
+  Automatic's `layout_policy="existing"` counts as no choice: the fallback uses quad-first's adaptive layout.
+- Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
+  no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
+  "did not settle within N sweeps". The check runs only after the repair has given up; successful requests are
+  unchanged, and a system not proven infeasible keeps the previous refusal.
 - **Changed meshes (owner decision 2026-12-04):** on the adaptive quad-first route with a uniform size, straight
   lines parallel to a cylinder axis now share axial ring positions when a cylinder face's two sides end at
   different positions (mitres and other oblique trims). Plates on those lines get the same rings; end cells are
@@ -16,6 +35,12 @@
   models change. Faces whose sides end together are unchanged. Rings apply only when every meshed face is
   quad-first and no beam edges or members are selected. If a ringed attempt is refused,
   the call is repeated without rings and records `ring_stations_fallback`.
+- **Changed result (owner decision 2026-12-04):** with `allow_inspection=True`, a mesh carried out of a qualified-S3
+  refusal is now checked against the requested quality policy (`quality_options`, or `structured_options` on a
+  quad request) before it is published as `inspection_only`. If it fails, the request raises the original refusal
+  with a note naming the violations; a regenerated candidate that fails now does the same instead of raising the
+  quality error alone. Requests without a quality policy, or that meet it, are unchanged.
+
 - Native point location failures ("native point location did not converge" / "left the super-triangle"): the
   compiled in-circle and orientation filters now bound roundoff from the determinant they evaluate, before any
   cancellation, so almost collinear stations are no longer certified with a wrong sign.
