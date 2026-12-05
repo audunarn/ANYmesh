@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Planar native faces: the parameter-chart fallback is skipped when it would subdivide the boundary, which could end
+  in "mutable T3 topology lost splittable edges" (typically Plane vectors shorter than one), and its result is
+  rejected if a boundary node is not a registered station; the physical-chart mesh is kept. Such requests can still
+  fail later with other errors, and the same message remains possible if the uv chart merges very short segments.
+  A request that succeeded before while the discarded fallback had reserved a shared-edge node id may now get
+  different node numbering.
 - **Changed result for requests that refused before (owner decision 2026-12-04):** when mapped-face seeding is proven
   to have no solution, an explicit non-strict `native` request retries once with its planar faces released (recorded
   in `hybrid_diagnostics["seeding_release"]`), and non-strict linear Automatic recovery tries `quad_first` instead
