@@ -112,6 +112,8 @@ def test_accepted_fallback_needs_a_registered_boundary(monkeypatch, registered):
         return core
 
     def check(core, input_rows, shared_rows):
+        # The uv candidate just meshed, with that face's registered row count.
+        assert len(core.node_coordinates) == cores[-1] and 0 < input_rows < cores[-1]
         consulted.append(input_rows)
         return registered
 

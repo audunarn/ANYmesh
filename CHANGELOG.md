@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Planar native faces: the parameter-chart fallback is skipped when it would subdivide the boundary, which ended
+- Planar native faces: the parameter-chart fallback is skipped when it would subdivide the boundary, which could end
   in "mutable T3 topology lost splittable edges" (typically Plane vectors shorter than one), and its result is
   rejected if a boundary node is not a registered station; the physical-chart mesh is kept. Such requests can still
   fail later with other errors, and the same message remains possible if the uv chart merges very short segments.
