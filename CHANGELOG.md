@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Planar native faces with Plane vectors shorter than one no longer fail with "mutable T3 topology lost
+  splittable edges" in the parameter-chart fallback. The fallback is skipped when it would add boundary stations,
+  and its result is rejected if a boundary node is not a registered station; the physical-chart mesh is kept. Some
+  such requests can still fail later with other errors.
 - **Changed meshes (owner decision 2026-12-04):** on the adaptive quad-first route with a uniform size, straight
   lines parallel to a cylinder axis now share axial ring positions when a cylinder face's two sides end at
   different positions (mitres and other oblique trims). Plates on those lines get the same rings; end cells are
