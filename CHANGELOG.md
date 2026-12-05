@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Edge seeding that cannot settle is now checked exactly for contradictory opposite-side equations. When they have
+  no solution the refusal is `SeedingInfeasible` (a `SeedingConflict`) naming the faces and edges, instead of
+  "did not settle within N sweeps". The check runs only after the repair has given up; successful requests are
+  unchanged, and a system not proven infeasible keeps the previous refusal.
 - **Changed meshes (owner decision 2026-12-04):** on the adaptive quad-first route with a uniform size, straight
   lines parallel to a cylinder axis now share axial ring positions when a cylinder face's two sides end at
   different positions (mitres and other oblique trims). Plates on those lines get the same rings; end cells are

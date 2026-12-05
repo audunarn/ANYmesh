@@ -186,7 +186,9 @@ from .s3_repair import (
     repair_s3_admission,
 )
 from .refinement import Refinement, SizeField, refine_around, refine_at
-from .seeding import Seeding, SeedingConflict, edge_demand, edge_distribution, solve_seeding
+from .seeding import (
+    Seeding, SeedingConflict, SeedingInfeasible, edge_demand, edge_distribution, solve_seeding,
+)
 from .structured import (
     MeshQualityPolicy,
     SeedEquation,
@@ -292,6 +294,7 @@ __all__ = [
     "STIFFENER_EDGE_ID_BASE",
     "Seeding",
     "SeedingConflict",
+    "SeedingInfeasible",
     "SeedEquation",
     "SmoothingResult",
     "SizeField",
