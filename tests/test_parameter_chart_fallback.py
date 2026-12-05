@@ -96,6 +96,35 @@ def test_parameter_chart_still_runs_when_it_needs_no_new_station(monkeypatch):
     assert parameter_calls == 2
 
 
+@pytest.mark.parametrize("registered", (True, False))
+def test_accepted_fallback_needs_a_registered_boundary(monkeypatch, registered):
+    """Force the quality gates open: only the registration check then decides."""
+    import anymesher.surface_mesh as surface_mesh
+
+    consulted, cores = [], []
+    original = hybrid.mesh_planar_surface
+
+    def accepted(outer, *args, **kwargs):
+        core = original(outer, *args, **kwargs)
+        if "constraints" not in kwargs:
+            kwargs["diagnostics"]["quality_policy"] = {"accepted": True}
+            cores.append(len(core.node_coordinates))
+        return core
+
+    def check(core, input_rows, shared_rows):
+        consulted.append(input_rows)
+        return registered
+
+    monkeypatch.setattr(hybrid, "mesh_planar_surface", accepted)
+    monkeypatch.setattr(surface_mesh, "_quality_not_worse", lambda *_: True)
+    monkeypatch.setattr(hybrid, "_boundary_is_registered", check)
+    mesh, _ = _mesh(2.0, monkeypatch)
+
+    assert len(consulted) == len(cores) == 2
+    # Physical candidate: 1037 nodes. The coarser uv candidate has fewer.
+    assert (len(mesh.nodes) < 1037) == registered
+
+
 # Only the closing segment is longer than the target, so the added point is
 # appended after the input rows and the "first rows" ordering check passes.
 CLOSING_LONG = np.array(
