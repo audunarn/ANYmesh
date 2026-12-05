@@ -6476,11 +6476,21 @@ def validate_mesh_quality(
     if cancellation_check is not None:
         poll("mesh quality validation complete")
     if not report["accepted"]:
-        raise MeshError(
+        rejection = MeshError(
             "explicit mesh quality policy failed: "
             + str(report["violation_counts"])
             + "; growth violations=" + str(report["growth_violation_count"]))
+        rejection._requested_quality_rejection = True
+        raise rejection
     return report
+
+
+def _requested_quality(quality_options, quad_options, structured_options):
+    """The quality policy a request asks its finished mesh to meet, or ``None``."""
+
+    if quality_options is None and quad_options is not None:
+        return structured_options
+    return quality_options
 
 
 def _admit_requested_quality(function):
@@ -6488,9 +6498,8 @@ def _admit_requested_quality(function):
     from functools import wraps
     @wraps(function)
     def admitted(*args, quality_options=None, **kwargs):
-        requested = quality_options
-        if requested is None and kwargs.get("quad_options") is not None:
-            requested = kwargs.get("structured_options")
+        requested = _requested_quality(
+            quality_options, kwargs.get("quad_options"), kwargs.get("structured_options"))
         options = None if requested is None else StructuredMeshingOptions.create(requested)
         result = function(*args, **kwargs)
         if options is not None:
