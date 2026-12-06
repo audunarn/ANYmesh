@@ -524,6 +524,46 @@ def _remap_entity_overrides(
     return tuple(result)
 
 
+def _would_add_boundary_stations(loops: Sequence[np.ndarray], size: float) -> bool:
+    """Whether ``mesh_planar_surface`` would subdivide a segment of these loops.
+
+    Same rule as its boundary densification, ``ceil(length / size) > 1``. Only
+    segments near or above ``size`` are measured one by one, so rounding is
+    identical where it can matter.
+    """
+    for loop in loops:
+        steps = np.roll(loop, -1, axis=0) - loop
+        lengths = np.sqrt(np.einsum("ij,ij->i", steps, steps))
+        for index in np.flatnonzero(lengths > size * (1.0 - 1.0e-12)):
+            if np.linalg.norm(steps[index]) / size > 1.0:
+                return True
+    return False
+
+
+def _boundary_is_registered(core: MeshCore, input_rows: int, shared_rows: Iterable[int]) -> bool:
+    """Whether every corner node on the core's free edges is a registered station.
+
+    Registered rows are the leading input boundary rows and the rows native
+    meshing published through the shared-seed registry.
+    """
+    use: dict[tuple[int, int], int] = {}
+    for connectivity, active, corners in (
+        (core.triangle_connectivity, core.triangle_active, 3),
+        (core.quad_connectivity, core.quad_active, 4),
+    ):
+        cells = np.asarray(connectivity)[np.asarray(active, dtype=bool)][:, :corners].tolist()
+        for cell in cells:
+            for first, second in zip(cell, cell[1:] + cell[:1]):
+                key = (first, second) if first < second else (second, first)
+                use[key] = use.get(key, 0) + 1
+    shared = {int(row) for row in shared_rows}
+    return all(
+        node < input_rows or node in shared
+        for edge, count in use.items() if count == 1
+        for node in edge
+    )
+
+
 def _station_parameters(
     geometry: GeometryModel,
     edge_id: int,
@@ -2480,15 +2520,23 @@ def _mesh_native_face_once(
             if primary_output_origin is not None:
                 primary_output_entry = (primary_output_origin.source_by_row,
                                         primary_output_origin.source_to_row)
-        if (
+        parameter_fallback = (
             planar_support is not None
             and not np.allclose(chart_transform, np.eye(2), rtol=1.0e-12, atol=1.0e-14)
             and not surface_diagnostics.get("quality_policy", {}).get(
                 "accepted", True
             )
+        )
+        if parameter_fallback and _material_region_binding is not None:
+            raise MeshError('material Plane parameter fallback has no output provenance')
+        # The fallback applies the physical target size to (u, v). It may not
+        # add boundary stations: edge seeding is authoritative and the
+        # splittable keys name the registered ones. Keep the physical
+        # candidate instead.
+        if parameter_fallback and not _would_add_boundary_stations(
+            tuple(np.asarray(loop.uv, dtype=float) for loop in loops),
+            surface_options.target_size,
         ):
-            if _material_region_binding is not None:
-                raise MeshError('material Plane parameter fallback has no output provenance')
             parameter_diagnostics: dict[str, Any] = {}
             parameter_core = mesh_planar_surface(
                 np.asarray(outer.uv, dtype=float),
@@ -2529,7 +2577,13 @@ def _mesh_native_face_once(
             physical_policy = _quality_threshold_report(evaluate_quality(physical_core), surface_options)
             parameter_diagnostics["physical_quality_policy"] = physical_policy
             if (parameter_diagnostics.get("quality_policy", {}).get("accepted", False)
-                    and _quality_not_worse(physical_policy, surface_diagnostics["quality_policy"])):
+                    and _quality_not_worse(physical_policy, surface_diagnostics["quality_policy"])
+                    and _boundary_is_registered(
+                        parameter_core,
+                        sum(len(loop.node_ids) for loop in loops),
+                        (record["local_node_id"] for record in
+                         parameter_diagnostics.get("native_v2", {}).get("shared_nodes", ())),
+                    )):
                 parameter_diagnostics["chart_fallback"] = {
                     "from": "physical_metric",
                     "to": "parameter",
