@@ -43,7 +43,7 @@ python -m pytest
 ```
 
 GitHub runs the development smoke on each push and pull request. The existing
-Windows/Linux/macOS Python 3.11–3.14 source matrix, optional Gmsh matrix,
+Windows/Linux/macOS Python 3.14 source matrix, optional Gmsh matrix,
 native wheel smokes and installed Linux wheel suite remain in `Tests`. They run
 on a weekly schedule, a manual workflow dispatch, and release-version tags.
 To run the full workflow on a candidate branch before acceptance or release:

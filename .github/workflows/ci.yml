@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
           cache: pip
       - uses: actions/checkout@v4
         with:
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYgeometry
@@ -81,7 +81,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.14"]
 
     env:
       # Set by the S0 report step only when the baseline was produced.
@@ -193,7 +193,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install --no-deps -e .ecosystem/ANYgeometry
       - run: python -m pip install -e ".[dev]"
@@ -213,7 +213,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.14"]
 
     steps:
       - uses: actions/checkout@v4
@@ -265,7 +265,7 @@ jobs:
           persist-credentials: false
       - uses: pypa/cibuildwheel@v4.1.1
         env:
-          CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"
+          CIBW_BUILD: "cp314-*"
           CIBW_SKIP: "*-win32 *-manylinux_i686 *-musllinux_*"
           CIBW_ENVIRONMENT: "ANYMESHER_REQUIRE_NATIVE=1"
           CIBW_BEFORE_TEST: >-
@@ -324,7 +324,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - uses: actions/download-artifact@v4
         with:
           name: anymesher-wheels-Linux
@@ -333,7 +333,7 @@ jobs:
       - run: python -m pip install --no-deps -e .ecosystem/ANYgeometry
       - run: python -m pip install -e ".[dev,planar]"
       - run: python -m pip uninstall --yes anymesher
-      - run: python -m pip install --no-deps dist/anymesher-0.5.1-cp313-cp313-manylinux*.whl
+      - run: python -m pip install --no-deps dist/anymesher-0.5.1-cp314-cp314-manylinux*.whl
       - name: Prove installed origin and compiled availability
         run: >-
           python -I -B -c "import anymesher, importlib.util, pathlib, sys;

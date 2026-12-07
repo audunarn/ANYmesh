@@ -6,6 +6,8 @@ refinement, a built-in mapped (transfinite Coons) mesher, mapped-face
 decomposition, optional Gmsh meshing, geometry-to-mesh associations, quality
 metrics, a tkinter mesher and a command-line interface.
 
+This source tree requires Python 3.14 or later (earlier published releases keep
+their own requirements).
 Install the released package with `python -m pip install ANYmesher`. For local
 development, use the editable setup below.
 

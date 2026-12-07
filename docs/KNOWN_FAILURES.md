@@ -14,7 +14,7 @@ field) in the change that fixes, removes or skips the test.
 
 | Where | Listed failures |
 | --- | --- |
-| every `pytest` matrix leg (`windows-`, `ubuntu-`, `macos-` 3.11 to 3.14) | 38 |
+| every `pytest` matrix leg (`windows-`, `ubuntu-`, `macos-` on 3.14) | 38 |
 | `ubuntu-` legs and the installed Linux wheel suite (`linux-wheel`) only | 5 more, all in `tests/test_workflow2_process_supervisor.py` |
 | `positive-planning` (Windows immutable profile, runs one test) | 1 |
 
