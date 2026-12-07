@@ -242,6 +242,9 @@ def test_release_workflows_pin_geometry_and_disabled_native_cell() -> None:
     ) == 1
     assert publish.count('CIBW_ENVIRONMENT: "ANYMESHER_REQUIRE_NATIVE=1"') == 1
     assert "expected 3 wheels" in publish
+    # The bundle validator must expect the geometry floor that the wheels declare.
+    assert '("anygeometry", "<0.5,>=0.4.7", ("planar",))' in publish
+    assert "ANYgeometry[planar]>=0.4.7,<0.5" in (REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'expected_pythons = {"cp314"}' in publish
     assert 'name: ANYmesher-0.5.1-release-bundle' in publish
     assert 'sdist = root / "anymesher-0.5.1.tar.gz"' in publish

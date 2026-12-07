@@ -17,12 +17,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ANYmesher"
 version = "0.5.1"
+requires-python = ">=3.11"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+]
 dependencies = ["numpy>=1.26", "ANYgeometry[planar]>=0.4.5,<0.5"]
 [project.optional-dependencies]
 dev = ["build>=1.2", "pytest>=8", "twine>=5"]
 '''
 CURRENT = OLD.replace('>=0.4.5,<0.5', '>=0.4.7,<0.5').replace(
-    '"build>=1.2",', '"build>=1.2", "setuptools>=77.0.3", "wheel",')
+    '"build>=1.2",', '"build>=1.2", "setuptools>=77.0.3", "wheel",').replace(
+    'requires-python = ">=3.11"', 'requires-python = ">=3.14"')
+for minor in ('11', '12', '13'):
+    CURRENT = CURRENT.replace('  "Programming Language :: Python :: 3.' + minor + '",\n', '')
 
 
 def inputs(monkeypatch, tmp_path, *, current=CURRENT, historical=OLD,
@@ -90,6 +101,8 @@ def test_original_exact_setuptools_exception_is_preserved(monkeypatch, tmp_path,
     CURRENT.replace('"numpy>=1.26", "ANYgeometry', '"numpy>=1.26", "scipy>=1.13", "ANYgeometry'),
     CURRENT.replace('ANYgeometry[planar]>=0.4.7,<0.5', 'ANYgeometry[planar]>=0.4.6,<0.5'),
     CURRENT.replace('"build>=1.2",', '"build>=1.2", "ruff",'),
+    CURRENT.replace('requires-python = ">=3.14"', 'requires-python = ">=3.13"'),
+    CURRENT.replace('  "Programming Language :: Python :: 3.14",\n', ''),
 ])
 def test_unknown_config_version_build_runtime_or_dev_changes_are_refused(monkeypatch, tmp_path, current):
     with pytest.raises(AssertionError):

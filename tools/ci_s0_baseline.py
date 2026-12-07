@@ -49,7 +49,7 @@ def lf(body):
 
 
 def compiler_proof(old_repo, current_repo):
-    """Exact Git blobs plus current working inputs; only three adopted metadata deltas."""
+    """Exact Git blobs plus current working inputs; only the adopted metadata deltas."""
     rows = {}
     for name in BUILD_FILES:
         old = git_bytes(old_repo, 'show', contract.REFS['mesher'] + ':' + name)
@@ -63,12 +63,18 @@ def compiler_proof(old_repo, current_repo):
     deps = [config['project'].pop('dependencies') for config in configs]
     assert deps == [['numpy>=1.26', 'ANYgeometry[planar]>=0.4.5,<0.5'],
                     ['numpy>=1.26', 'ANYgeometry[planar]>=0.4.7,<0.5']], 'unexpected runtime metadata change'
+    python = [config['project'].pop('requires-python') for config in configs]
+    assert python == ['>=3.11', '>=3.14'], 'unexpected Python requirement change'
+    classifiers = [config['project'].pop('classifiers') for config in configs]
+    retired = ['Programming Language :: Python :: 3.' + minor for minor in ('11', '12', '13')]
+    assert all(classifiers[0].count(name) == 1 for name in retired), 'unexpected historical classifiers'
+    assert classifiers[1] == [name for name in classifiers[0] if name not in retired], 'unexpected classifier change'
     dev = configs[1]['project']['optional-dependencies']['dev']
     assert dev.count('setuptools>=77.0.3') == 1
     dev.remove('setuptools>=77.0.3')
     assert dev.count('wheel') == 1, 'expected exactly one literal dev wheel addition'
     dev.remove('wheel')
-    assert configs[0] == configs[1], 'build-system/version/config differs beyond three adopted metadata exceptions'
+    assert configs[0] == configs[1], 'build-system/version/config differs beyond the adopted metadata exceptions'
     tree = ast.parse(git_bytes(old_repo, 'show', contract.REFS['mesher'] + ':setup.py').decode())
     imports = sorted({n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} |
                      {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names})
@@ -76,7 +82,8 @@ def compiler_proof(old_repo, current_repo):
                for name in imports), 'setup imports geometry/build-generated owner constants'
     return dict(exact_git_blobs=rows, setup_imports=imports,
                 pyproject_sha256=[contract.hash_bytes(old_py), contract.hash_bytes(current_py)],
-                exceptions=dict(runtime_dependencies=deps, dev_addition='setuptools>=77.0.3',
+                exceptions=dict(runtime_dependencies=deps, requires_python=python,
+                                dev_addition='setuptools>=77.0.3',
                                 dev_wheel_addition='wheel'),
                 remaining_parsed_build_version_config_equal=True,
                 newline_policy='working checkout CRLF is recorded; Git compiler blobs compare byte-for-byte')

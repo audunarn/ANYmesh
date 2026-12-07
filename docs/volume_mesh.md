@@ -210,7 +210,7 @@ wheel payload hashes, and runs this example and three focused checks. Exact
 invocation and measured evidence are in
 [`installed_delivery_20261028.md`](installed_delivery_20261028.md). It adds no
 ANYsolid runtime dependency to ANYmesher. The existing
-`.github/workflows/solid-volume.yml` remains the eight-cell core owner/consumer
+`.github/workflows/solid-volume.yml` remains the four-cell (Python 3.14) core owner/consumer
 contract lane; this small local smoke does not replace native or platform gates.
 
 For real generated-mesh evidence, see
