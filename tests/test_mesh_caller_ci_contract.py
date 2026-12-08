@@ -201,7 +201,7 @@ def assert_whole_suite_reported(block, command, junit, ids):
 def test_full_matrix_and_immutable_owner_pin_are_preserved():
     text=(ROOT/'.github/workflows/ci.yml').read_text();blocks=jobs(text)
     assert 'os: [windows-latest, ubuntu-latest, macos-latest]' in blocks['pytest']
-    assert 'python-version: ["3.11", "3.12", "3.13", "3.14"]' in blocks['pytest']
+    assert 'python-version: ["3.14"]' in blocks['pytest']
     assert 'python -m pytest --durations=25' in blocks['pytest']
     assert '--junitxml=mesh-results.xml' in blocks['pytest']
     assert '--basetemp=ci-pytest-temp' in blocks['pytest']

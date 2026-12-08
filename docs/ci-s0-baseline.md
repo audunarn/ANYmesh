@@ -6,7 +6,8 @@ the same CI runtime. The first run uses a frozen old source: ANYgeometry and ANY
 `tests/test_qf_nurbs_s0_characterisation.py` and `tests/test_worker_isolation.py` then compare the current
 bytes with that sealed baseline. Before it meshes anything, the script proves that the native build inputs
 (`BUILD_FILES` in `tools/diagnostic_s0_mac.py`) are byte-identical at the frozen mesher ref and at `HEAD`. It
-also checks that `pyproject.toml` differs only by the listed exceptions.
+also checks that `pyproject.toml` differs only by the listed exceptions (including the move to
+Python 3.14 only: `requires-python` and the retired 3.11-3.13 classifiers).
 
 ## Result handling (owner decision 2026-11-25)
 

@@ -59,7 +59,7 @@ def test_optional_solid_provider_is_explicit_and_outside_base_requirements() -> 
 def test_release_metadata_is_0_5_0_alpha_and_mpl_2_0() -> None:
     project = _pyproject()["project"]
     assert project["version"] == "0.5.1"
-    assert project["requires-python"] == ">=3.11"
+    assert project["requires-python"] == ">=3.14"
     assert project["license"] == "MPL-2.0"
     assert "Development Status :: 3 - Alpha" in project["classifiers"]
 
@@ -238,11 +238,14 @@ def test_release_workflows_pin_geometry_and_disabled_native_cell() -> None:
         'os: [windows-latest, ubuntu-latest, macos-latest]'
     ) == 1
     assert publish.count(
-        'CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"'
+        'CIBW_BUILD: "cp314-*"'
     ) == 1
     assert publish.count('CIBW_ENVIRONMENT: "ANYMESHER_REQUIRE_NATIVE=1"') == 1
-    assert "expected 12 wheels" in publish
-    assert 'expected_pythons = {"cp311", "cp312", "cp313", "cp314"}' in publish
+    assert "expected 3 wheels" in publish
+    # The bundle validator must expect the geometry floor that the wheels declare.
+    assert '("anygeometry", "<0.5,>=0.4.7", ("planar",))' in publish
+    assert "ANYgeometry[planar]>=0.4.7,<0.5" in (REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'expected_pythons = {"cp314"}' in publish
     assert 'name: ANYmesher-0.5.1-release-bundle' in publish
     assert 'sdist = root / "anymesher-0.5.1.tar.gz"' in publish
     assert 'root.glob("anymesher-0.5.1-*.whl")' in publish
